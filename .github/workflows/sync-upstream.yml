@@ -1,0 +1,122 @@
+name: Sync Upstream sing-box-lx / SagerNet
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Optional Leadaxe/sing-box-lx or SagerNet/sing-box tag/ref (defaults to latest Leadaxe/sing-box-lx release)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sync and test upstream
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config merge.keep-fork.driver "true"
+
+          git remote add upstream https://github.com/SagerNet/sing-box.git 2>/dev/null || \
+            git remote set-url upstream https://github.com/SagerNet/sing-box.git
+          git remote add lx https://github.com/Leadaxe/sing-box-lx.git 2>/dev/null || \
+            git remote set-url lx https://github.com/Leadaxe/sing-box-lx.git
+
+          TARGET_TAG="${INPUT_REF}"
+          if [ -z "$TARGET_TAG" ]; then
+            TARGET_TAG=$(gh release view -R Leadaxe/sing-box-lx --json tagName -q .tagName)
+          fi
+          echo "target_tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          echo "Target upstream ref: $TARGET_TAG"
+
+          git fetch --tags --force upstream
+          git fetch --tags --force lx
+          git fetch lx "$TARGET_TAG" 2>/dev/null || git fetch upstream "$TARGET_TAG" 2>/dev/null || true
+
+          TARGET_SHA=$(git rev-parse "${TARGET_TAG}^{commit}")
+          if git merge-base --is-ancestor "$TARGET_SHA" HEAD; then
+            echo "Already up to date with $TARGET_TAG ($TARGET_SHA)."
+            exit 0
+          fi
+
+          ORIG_SHA=$(git rev-parse HEAD)
+          STANDALONE_PATHS=(
+            .gitattributes
+            .github/workflows/sync-upstream.yml
+            scripts/apply_v4war_patches.py
+            dns/adblock.go
+            dns/adblock_test.go
+            dns/transport/adblock/adblock.go
+            include/registry_lite.go
+            include/registry_lite_test.go
+            include/quic_lite.go
+            include/quic_lite_stub.go
+          )
+
+          if git rebase --empty=drop "$TARGET_SHA"; then
+            echo "Rebase onto $TARGET_TAG succeeded cleanly."
+            python3 scripts/apply_v4war_patches.py
+            if [ -n "$(git status --porcelain)" ]; then
+              git add -A
+              git commit --amend --no-edit
+            fi
+          else
+            echo "Rebase conflicted; falling back to reset + standalone restore + apply_v4war_patches.py"
+            git rebase --abort || true
+            git reset --hard "$TARGET_SHA"
+            git checkout "$ORIG_SHA" -- "${STANDALONE_PATHS[@]}"
+            python3 scripts/apply_v4war_patches.py
+            git add -A
+            git commit -m "v4war: sync to ${TARGET_TAG} and apply v4war patches"
+          fi
+
+          git submodule update --init --depth 1 submodules/wireguard-go submodules/sing-tun submodules/gvisor submodules/utls
+          go test -tags "with_lite_protocols,with_gvisor,with_quic,with_wireguard,with_utls,with_xhttp" \
+            ./include ./dns ./dns/transport/adblock ./transport/v2rayxhttp
+
+          git push --force-with-lease origin HEAD:main
+          echo "Pushed updated main ($(git rev-parse HEAD)) for $TARGET_TAG."
+
+      - name: Report failure via deduplicated issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TITLE="[sync-upstream] Failed to sync sing-box"
+          BODY="Automated upstream sync failed in run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} (target: \`${{ steps.sync.outputs.target_tag || 'latest' }}\`)."
+          EXISTING=$(gh issue list -R "${{ github.repository }}" --state open --search "in:title \"${TITLE}\"" --json number -q '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" -R "${{ github.repository }}" --body "$BODY"
+          else
+            gh issue create -R "${{ github.repository }}" --title "$TITLE" --body "$BODY"
+          fi
