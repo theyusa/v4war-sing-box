@@ -1,4 +1,4 @@
-//go:build with_lx_chain
+//go:build (with_lx_chain) && !with_lite_protocols
 
 package include
 

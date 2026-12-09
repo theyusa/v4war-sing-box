@@ -1,4 +1,4 @@
-//go:build !with_openconnect
+//go:build (!with_openconnect) && !with_lite_protocols
 
 package include
 

@@ -1292,6 +1292,16 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 		return earlyResponse, err
 	}
 	ctx = exchangeCtx.ctx
+	if options.Transport == nil {
+		if hook := AdblockHookFromContext(r.ctx); hook != nil {
+			decision := hook.CheckDomain(exchangeCtx.metadata.Domain)
+			hook.RecordQuery(exchangeCtx.metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
+			if decision.Blocked {
+				return NewAdblockBlockedResponse(message, ""), nil
+			}
+			ctx = contextWithAdblockLogged(ctx)
+		}
+	}
 	var (
 		response  *mDNS.Msg
 		transport adapter.DNSTransport
@@ -1324,6 +1334,17 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
 		return
 	}
 	ctx = exchangeCtx.ctx
+	if options.Transport == nil {
+		if hook := AdblockHookFromContext(r.ctx); hook != nil {
+			decision := hook.CheckDomain(exchangeCtx.metadata.Domain)
+			hook.RecordQuery(exchangeCtx.metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
+			if decision.Blocked {
+				callback(NewAdblockBlockedResponse(message, ""), nil)
+				return
+			}
+			ctx = contextWithAdblockLogged(ctx)
+		}
+	}
 	if options.Transport != nil {
 		transport := options.Transport
 		r.client.ExchangeAsync(ctx, transport, message, r.finalizeExchangeOptions(options), nil, func(response *mDNS.Msg, exchangeErr error) {
@@ -1396,6 +1417,15 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 	metadata.DNSResponse = nil
 	metadata.NamedDNSResponses = nil
 	metadata.DestinationAddressMatchFromResponse = false
+	if options.Transport == nil {
+		if hook := AdblockHookFromContext(r.ctx); hook != nil {
+			decision := hook.CheckDomain(metadata.Domain)
+			hook.RecordQuery(metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
+			if decision.Blocked {
+				return nil, &R.RejectedError{Cause: E.New("blocked by adblock: ", decision.Reason)}
+			}
+		}
+	}
 	if options.Transport != nil {
 		transport := options.Transport
 		if options.Strategy == C.DomainStrategyAsIS {

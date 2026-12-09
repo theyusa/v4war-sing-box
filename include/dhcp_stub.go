@@ -1,4 +1,4 @@
-//go:build !with_dhcp
+//go:build (!with_dhcp) && !with_lite_protocols
 
 package include
 

@@ -1,4 +1,4 @@
-//go:build with_cloudflared
+//go:build (with_cloudflared) && !with_lite_protocols
 
 package include
 

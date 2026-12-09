@@ -1,4 +1,4 @@
-//go:build with_ocm
+//go:build (with_ocm) && !with_lite_protocols
 
 package include
 

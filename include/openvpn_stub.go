@@ -1,4 +1,4 @@
-//go:build !with_openvpn
+//go:build (!with_openvpn) && !with_lite_protocols
 
 package include
 

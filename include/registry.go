@@ -1,3 +1,5 @@
+//go:build !with_lite_protocols
+
 package include
 
 import (
@@ -13,6 +15,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/dns/transport"
+	"github.com/sagernet/sing-box/dns/transport/adblock"
 	"github.com/sagernet/sing-box/dns/transport/fakeip"
 	// lx:begin dns-group
 	dnsgroup "github.com/sagernet/sing-box/dns/transport/group"
@@ -145,6 +148,7 @@ func DNSTransportRegistry() *dns.TransportRegistry {
 	mdns.RegisterTransport(registry)
 	fakeip.RegisterTransport(registry)
 	resolved.RegisterTransport(registry)
+	adblock.RegisterTransport(registry)
 	// lx:begin dns-group
 	dnsgroup.RegisterTransport(registry)
 	// lx:end dns-group

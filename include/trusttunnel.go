@@ -1,4 +1,4 @@
-//go:build with_trusttunnel
+//go:build (with_trusttunnel) && !with_lite_protocols
 
 package include
 

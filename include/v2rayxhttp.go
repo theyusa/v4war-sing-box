@@ -1,4 +1,4 @@
-//go:build with_xhttp
+//go:build with_xhttp || with_lite_protocols
 
 package include
 

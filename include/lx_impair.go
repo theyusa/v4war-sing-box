@@ -1,4 +1,4 @@
-//go:build with_lx_impair
+//go:build (with_lx_impair) && !with_lite_protocols
 
 package include
 

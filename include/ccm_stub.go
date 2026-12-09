@@ -1,4 +1,4 @@
-//go:build !with_ccm
+//go:build (!with_ccm) && !with_lite_protocols
 
 package include
 
