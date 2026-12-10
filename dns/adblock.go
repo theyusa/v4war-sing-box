@@ -49,8 +49,9 @@ type (
 	adblockLoggedKey   struct{}
 )
 
-// ContextWithAdblockHook attaches an explicit AdblockHook to ctx.
+// ContextWithAdblockHook attaches an explicit AdblockHook to ctx and clears any prior disabled flag.
 func ContextWithAdblockHook(ctx context.Context, hook AdblockHook) context.Context {
+	ctx = context.WithValue(ctx, adblockDisabledKey{}, false)
 	return context.WithValue(ctx, adblockHookKey{}, hook)
 }
 

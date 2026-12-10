@@ -88,3 +88,17 @@ func TestAdblockTransportAndHookContext(t *testing.T) {
 		t.Fatalf("unexpected logged events: %+v", hook.events)
 	}
 }
+
+func TestAdblockHookContextOverride(t *testing.T) {
+	hook := &mockAdblockHook{}
+
+	disabledThenHooked := dns.ContextWithAdblockHook(dns.ContextWithoutAdblock(context.Background()), hook)
+	if got := dns.AdblockHookFromContext(disabledThenHooked); got != hook {
+		t.Fatalf("expected ContextWithAdblockHook to override ContextWithoutAdblock, got %v", got)
+	}
+
+	hookedThenDisabled := dns.ContextWithoutAdblock(dns.ContextWithAdblockHook(context.Background(), hook))
+	if got := dns.AdblockHookFromContext(hookedThenDisabled); got != nil {
+		t.Fatalf("expected ContextWithoutAdblock to suppress prior hook, got %v", got)
+	}
+}
