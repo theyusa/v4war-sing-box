@@ -11,7 +11,7 @@ import (
 
 func TestLiteRegistry(t *testing.T) {
 	inbounds := include.InboundRegistry()
-	for _, kept := range []string{"tun", "mixed", "socks", "http"} {
+	for _, kept := range []string{"tun", "mixed", "socks", "http", "direct"} {
 		if _, ok := inbounds.CreateOptions(kept); !ok {
 			t.Fatalf("expected lite inbound %q to be registered", kept)
 		}

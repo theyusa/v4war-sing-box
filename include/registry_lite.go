@@ -53,6 +53,7 @@ func InboundRegistry() *inbound.Registry {
 	socks.RegisterInbound(registry)
 	http.RegisterInbound(registry)
 	mixed.RegisterInbound(registry)
+	direct.RegisterInbound(registry)
 
 	return registry
 }
