@@ -181,6 +181,10 @@ type HostsDNSServerOptions struct {
 	Predefined *badjson.TypedMap[string, badoption.Listable[netip.Addr]] `json:"predefined,omitempty"`
 }
 
+type AdblockDNSServerOptions struct {
+	ResponseType string `json:"response_type,omitempty"`
+}
+
 type RawLocalDNSServerOptions struct {
 	DialerOptions
 }
