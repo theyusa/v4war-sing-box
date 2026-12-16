@@ -1,4 +1,4 @@
-//go:build (with_tailscale) && !with_lite_protocols
+//go:build with_tailscale
 
 package include
 

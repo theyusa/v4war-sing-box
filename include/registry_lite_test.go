@@ -45,11 +45,6 @@ func TestLiteRegistry(t *testing.T) {
 			t.Fatalf("expected lite endpoint %q to be registered", kept)
 		}
 	}
-	for _, stripped := range []string{"tailscale"} {
-		if _, ok := endpoints.CreateOptions(stripped); ok {
-			t.Fatalf("expected endpoint %q to be stripped in lite build", stripped)
-		}
-	}
 
 	dnsTransports := include.DNSTransportRegistry()
 	for _, kept := range []string{"adblock", "mdns", "fakeip", "group", "openvpn", "openconnect"} {

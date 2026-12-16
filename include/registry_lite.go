@@ -99,6 +99,7 @@ func EndpointRegistry() *endpoint.Registry {
 	registerWireGuardEndpoint(registry)
 	registerOpenConnectEndpoint(registry)
 	registerOpenVPNEndpoints(registry)
+	registerTailscaleEndpoint(registry)
 
 	return registry
 }
@@ -120,6 +121,7 @@ func DNSTransportRegistry() *dns.TransportRegistry {
 	registerLiteQUICTransports(registry)
 	registerOpenConnectDNSTransport(registry)
 	registerOpenVPNDNSTransport(registry)
+	registerTailscaleTransport(registry)
 
 	return registry
 }
