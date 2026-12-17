@@ -19,6 +19,7 @@ go 1.26.0
 
 require (
 	filippo.io/age v1.3.1
+	filippo.io/bigmod v0.1.0
 	github.com/anytls/sing-anytls v0.0.11
 	github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6
 	github.com/caddyserver/zerossl v0.1.5

@@ -30,6 +30,7 @@ const (
 	DNSTypeTailscale   = "tailscale"
 	DNSTypeOpenConnect = "openconnect"
 	DNSTypeOpenVPN     = "openvpn"
+	DNSTypeIKEv2       = "ikev2"
 	DNSTypeAdblock     = "adblock"
 	// lx:begin dns-group
 	DNSTypeGroup = "group"

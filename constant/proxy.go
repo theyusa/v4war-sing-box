@@ -30,6 +30,8 @@ const (
 	TypeOpenConnect        = "openconnect"
 	TypeOpenVPNClient      = "openvpn-client"
 	TypeOpenVPNServer      = "openvpn-server"
+	TypeIKEv2Client        = "ikev2-client"
+	TypeIKEv2Server        = "ikev2-server"
 	TypeTailscale          = "tailscale"
 	TypeCloudflared        = "cloudflared"
 	TypeDERP               = "derp"
@@ -141,6 +143,10 @@ func ProxyDisplayName(proxyType string) string {
 		return "OpenVPN Client"
 	case TypeOpenVPNServer:
 		return "OpenVPN Server"
+	case TypeIKEv2Client:
+		return "IKEv2 Client"
+	case TypeIKEv2Server:
+		return "IKEv2 Server"
 	case TypeTailscale:
 		return "Tailscale"
 	case TypeCloudflared:
