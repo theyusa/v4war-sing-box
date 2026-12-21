@@ -16,30 +16,59 @@
       },
       "connected_socket": true
     },
-    "masque": {
-      "idle_timeout": "5m"
-    }
+    "fast_fail": true
   },
   "inbounds": [
     { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080 }
   ],
   "outbounds": [
-    { "type": "direct", "tag": "direct" },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "endpoints": [
     {
-      "type": "masque", "tag": "masque-global",
+      "type": "masque-client", "tag": "masque-global",
       "server": "127.0.0.1", "server_port": 443,
-      "profile": "standard", "vhttp": "h3",
-      "uri": "https://example.com/.well-known/masque/ip/*/*/",
-      "ip": "172.16.0.2/32"
+      "tls": { "enabled": true, "server_name": "example.com" },
+      "path": "/.well-known/masque/ip/{target}/{ipproto}/"
     },
     {
-      "type": "masque", "tag": "masque-always-up",
+      "type": "masque-client", "tag": "masque-on-demand",
       "server": "127.0.0.1", "server_port": 443,
-      "profile": "standard", "vhttp": "h3",
-      "uri": "https://example.com/.well-known/masque/ip/*/*/",
-      "ip": "172.16.0.3/32",
-      "idle_timeout": "0"
+      "tls": { "enabled": true, "server_name": "example.com" },
+      "path": "/.well-known/masque/ip/{target}/{ipproto}/",
+      "on_demand": true
+    },
+    {
+      "type": "masque-client", "tag": "warp",
+      "server": "192.0.2.1", "server_port": 443,
+      "tls": {
+        "enabled": true, "server_name": "www.cloudflare.com",
+        "certificate_public_key_sha256": ["RZDjrTwpbzUkgnNSHfa3oN2X9UE2fweaLxDLe7XPsI0="]
+      },
+      "headers": { "Host": "cloudflareaccess.com", "Cf-Connect-Proto": "cf-connect-ip", "Pq-Enabled": "false" },
+      "protocol": "cf-connect-ip",
+      "capsule_include_context_id": false,
+      "http2_connect_mode": "plain",
+      "address": ["172.16.0.2/32", "2001:db8::2/128"],
+      "on_demand": true
+    },
+    {
+      "type": "masque-client", "tag": "warp-short",
+      "server": "192.0.2.1", "server_port": 443,
+      "profile": "cloudflare",
+      "private_key": "MHcCAQEEIBE5+j4QH49jxfiqH+oYL5sW458WZMbOKv2wS5hOu25noAoGCCqGSM49AwEHoUQDQgAEF0HDSJtmdQF5J9MDoziJuI5GVwmzHH2Vyniq2KObipv9YHrUj+dY7R/hGhP9lfLfZ/eF3/dqMEwCVikRg/iPQA==",
+      "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEF0HDSJtmdQF5J9MDoziJuI5GVwmzHH2Vyniq2KObipv9YHrUj+dY7R/hGhP9lfLfZ/eF3/dqMEwCVikRg/iPQA==",
+      "address": ["172.16.0.2/32", "2001:db8::2/128"],
+      "mtu": 1280,
+      "on_demand": true
     }
   ],
-  "route": { "final": "direct" }
+  "route": {
+    "rules": [
+      { "action": "sniff", "tcp_lookahead": { "ip_version": [6] } },
+      { "action": "reject", "port": 25, "no_drop": true },
+      { "action": "sniff" }
+    ],
+    "final": "direct"
+  }
 }

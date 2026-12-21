@@ -4,7 +4,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/Leadaxe/sing-box-lx?label=release)](https://github.com/Leadaxe/sing-box-lx/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Leadaxe/sing-box-lx/total)](https://github.com/Leadaxe/sing-box-lx/releases)
-[![Go toolchain](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.version)
+[![Go toolchain](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.version)
 [![License: GPL-3.0](https://img.shields.io/github/license/Leadaxe/sing-box-lx)](LICENSE)
 
 **sing-box-lx is an extended client proxy and VPN core based on [sing-box](https://github.com/SagerNet/sing-box) for desktop, Android and routers, compatible with current Xray and AmneziaWG servers.** The fork adds what those servers ask of a client: REALITY with the post-quantum key share, the XHTTP transport and VLESS `encryption` from Xray, AmneziaWG 2.0 / 3.x on the WireGuard endpoint, Cloudflare WARP over MASQUE, and TrustTunnel. Around the protocols it adds what apps and OpenWrt routers need to run a core: the `lxd` daemon, a gRPC state API, sleep for idle tunnels.
@@ -51,10 +51,10 @@ make -f Makefile.lx lx-build        # → ./sing-box, version like vX.Y.Z-lx.N
 make -f Makefile.lx lx-check        # validate the sample configs in lx-test/config/
 ```
 
-- **`--recurse-submodules` is required.** Four dependencies are replaced by fork submodules through `replace` in `go.mod`: `sing-tun`, `gvisor` and `utls` always, `wireguard-go` (the AmneziaWG runtime) behind `with_awg`. A clone without them does not compile.
-- **Tags.** `make -f Makefile.lx lx-print-tags` prints the set: upstream's client tags without the server-only ones (`with_acme`, `with_ccm` / `with_ocm`), plus `with_purego` and the fork's `with_xhttp`, `with_awg`, `with_lx_command`, `with_lxd`, `with_lx_chain`, `with_trusttunnel`, `with_lx_impair`. The upstream `Makefile` is untouched.
+- **`--recurse-submodules` is required.** Four dependencies are replaced by fork submodules through `replace` in `go.mod`: `sing-tun` and `utls` always, `wireguard-go` (the AmneziaWG runtime) behind `with_awg`, `sing-quic` (Hysteria, Hysteria 2, TUIC) behind `with_quic`. A clone without them does not compile.
+- **Tags.** `make -f Makefile.lx lx-print-tags` prints the set: upstream's default tags (since 1.15 including `with_acme`, `with_ccm` / `with_ocm`, `with_cloudflared`, `with_usbip`; `with_gvisor` no longer exists — every tunnel runs on sing-tun's own TCP/IP stack), plus `with_naive_outbound` with `with_purego` and the fork's `with_xhttp`, `with_awg`, `with_lx_command`, `with_lxd`, `with_lx_chain`, `with_trusttunnel`, `with_lx_impair`. The upstream `Makefile` is untouched.
 - **Toolchain.** The Go version is pinned in [`go.version`](go.version) and read by every CI job; the upstream version the fork is based on is in [`upstream.version`](upstream.version).
-- **Android.** `make lib_install && make lib_android` builds both AARs. The AAR has no `clash_api` and no `lxd`: an Android app talks to the core over the native `CommandClient`.
+- **Android.** `make lib_install && make lib_android` builds both AARs. The AAR has no `clash_api`, `usbip` or `lxd`: an Android app talks to the core over the native `CommandClient`.
 
 ## Features
 
@@ -121,7 +121,7 @@ Limits: `s1`–`s4`, `h1`–`h4` and, on AWG 3.x, `header_protection_key` must m
 
 ### Cloudflare WARP connects over MASQUE on HTTP/3 or HTTP/2
 
-WARP works where its WireGuard endpoint does not answer, and with `vhttp: h2` also where UDP 443 is filtered. The `masque` outbound carries whole IP packets with CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)) through a userspace network stack, sleeps while idle and reconnects by itself.
+WARP works where its WireGuard endpoint does not answer, and with `vhttp: h2` also where UDP 443 is filtered. The `masque` outbound carries whole IP packets with CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)) through a userspace network stack, sleeps while idle and reconnects by itself. On the 1.15 line that stack is upstream's generic stack device, with no GRO in front of it.
 
 ```jsonc
 {
@@ -137,7 +137,9 @@ WARP works where its WireGuard endpoint does not answer, and with `vhttp: h2` al
 
 Limits: the core does not register a WARP device — the keys come from the client app or a converter. An HTTP proxy cannot be the `detour` for `h3`, which is UDP; use `h2` there. MASQUE is not the AmneziaWG *masquerade* above: same word, different feature.
 
-No build tag (needs `with_quic`, `with_gvisor`) · verified on a device on Wi-Fi and LTE, `h3` and `h2` · [feature](SPECS/FEATURES/009-MASQUE_WARP/FEATURE.md) · [config](docs-lx/lx-config.md#4-masque-outbound--cloudflare-warp) ([RU](docs-lx/lx-config.ru.md#4-masque-outbound--cloudflare-warp)) · [reference](docs-lx/protocols-transports.md#3-masque-outbound-connect-ip--warp) ([RU](docs-lx/protocols-transports.ru.md#3-masque-outbound-connect-ip--warp))
+No build tag (`h3` needs `with_quic`) · verified on a device on Wi-Fi and LTE, `h3` and `h2` · [feature](SPECS/FEATURES/009-MASQUE_WARP/FEATURE.md) · [config](docs-lx/lx-config.md#4-masque-outbound--cloudflare-warp) ([RU](docs-lx/lx-config.ru.md#4-masque-outbound--cloudflare-warp)) · [reference](docs-lx/protocols-transports.md#3-masque-outbound-connect-ip--warp) ([RU](docs-lx/protocols-transports.ru.md#3-masque-outbound-connect-ip--warp))
+
+Upstream 1.15 has its own [`masque-client`](docs/configuration/endpoint/masque-client.md) endpoint; it is available next to the `masque` outbound. The fork adds a WARP layer to it ([SPEC 110](SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md)): the short form `profile: cloudflare` with `private_key` / `public_key` fills in the upstream keys WARP needs; the tunnel addresses from the registration go into upstream's `address`. HTTP/3 falls back to HTTP/2. Verified against live WARP on h3 and h2 (OpenWrt arm64) with the upstream keys written in full · [config](docs-lx/lx-config.md#masque-client-endpoint--the-warp-layer-spec-110)
 
 ### TrustTunnel works as a client and as a server
 
@@ -179,7 +181,7 @@ A pool server that goes down between checks drops no requests: the connection op
 
 ```jsonc
 { "type": "urltest", "tag": "auto", "outbounds": ["node-a", "node-b", "node-c", "node-d"],
-  "mode": "balancer", "balancer": { "pool": 3 } }   // sticky by ["process","domain"] by default
+  "mode": "balancer", "balancer": { "pool": 3 } }   // one site — one node by default
 ```
 
 Limits: recovery from failed connections works only in `balancer`; UDP failures move no sites; a network change the platform does not report (Windows Modern Standby included) can strike out a live node once, and it comes back by itself. The pool state for a UI (`GetPool`) is in a build with `with_lx_command`. The cost per connection — [measurements](SPECS/TASKS/019-URLTEST/HISTORY.md#task-138-implementation-report).
@@ -341,7 +343,7 @@ upstream/stable  ──merge──►  lx  =  upstream  +  // lx seams  +  lx-ow
 
 - **Every `upstream/stable` release is merged by hand, never rebased.** The `lx` branch is never force-pushed; drift is measured against `upstream/stable` only.
 - **The fork's code is separable.** New code lives in its own files behind build tags; an edit in an upstream file is a block marked `// lx`, and `grep -rn "lx:begin"` lists them all. The Go module path stays `github.com/sagernet/sing-box`.
-- **Four fork submodules, each its upstream plus a few commits:** [wireguard-go-awg2-lx](https://github.com/Leadaxe/wireguard-go-awg2-lx) (AmneziaWG runtime), [sing-tun-lx](https://github.com/Leadaxe/sing-tun-lx) (accept-loop self-heal), [gvisor-lx](https://github.com/Leadaxe/gvisor-lx) (handshake nil-guard), [utls-lx](https://github.com/Leadaxe/utls-lx) (Firefox 148 and Safari 26.3 presets).
+- **Four fork submodules, each its upstream plus a few commits:** [wireguard-go-awg2-lx](https://github.com/Leadaxe/wireguard-go-awg2-lx) (AmneziaWG runtime), [sing-tun-lx](https://github.com/Leadaxe/sing-tun-lx) (accept-loop self-heal), [utls-lx](https://github.com/Leadaxe/utls-lx) (Firefox 148 and Safari 26.3 presets), [sing-quic-lx](https://github.com/Leadaxe/sing-quic-lx) (UDP packet order in Hysteria 2, TUIC and Hysteria clients).
 - **Fixes carry an expiry.** Bugs found in real use are fixed here with a test; every patch in the [HOTFIXES registry](SPECS/FEATURES/004-HOTFIXES/FEATURE.md) names the condition under which it is removed.
 - **Releases.** Tags `vX.Y.Z-lx.N` are stable, `-rc.N` / `-alpha.N` / `-beta.N` are pre-releases. Procedure — [release runbook](docs-lx/lx-release-runbook.md) ([RU](docs-lx/lx-release-runbook.ru.md)); notes — [`docs-lx/releases/`](docs-lx/releases/); engineering log — [lx-changelog.md](docs-lx/lx-changelog.md).
 - **Rules and process.** [CONSTITUTION](SPECS/CONSTITUTION.md) holds the rules every feature lives by; [`SPECS/FEATURES`](SPECS/FEATURES/README.md) describes each feature's current state, [`SPECS/TASKS`](SPECS/README.md) each unit of work. The path of a feature and the PR requirements — [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -370,6 +372,7 @@ Use the `chrome`, `firefox` or `safari` fingerprint and leave `key_share` empty 
 | How TrustTunnel works | [docs-lx/trusttunnel-protocols-explained.md](docs-lx/trusttunnel-protocols-explained.md) ([RU](docs-lx/trusttunnel-protocols-explained.ru.md)) — the wire format, the session model, outbound and inbound |
 | Energy guide | [docs-lx/lx-energy.md](docs-lx/lx-energy.md) ([RU](docs-lx/lx-energy.ru.md)) — sleep levels, `tolerance: false`, a mobile config |
 | Sniffers | [docs-lx/lx-sniff.md](docs-lx/lx-sniff.md) ([RU](docs-lx/lx-sniff.ru.md)) |
+| A connection's path through the core | [docs-lx/lx-connection-path.md](docs-lx/lx-connection-path.md) ([RU](docs-lx/lx-connection-path.ru.md)) — two rule passes, sniffing, refusal versus break, `lx.fast_fail` |
 | `lxd` operator's guide | [docs-lx/lxd-daemon.md](docs-lx/lxd-daemon.md) ([RU](docs-lx/lxd-daemon.ru.md)) |
 | Observability API | [docs-lx/lxd-grpc-api.md](docs-lx/lxd-grpc-api.md) ([RU](docs-lx/lxd-grpc-api.ru.md)) — the contract clients speak, daemon and Android AAR alike |
 | OpenWrt walkthrough | [docs-lx/openwrt-vpn-ssid.md](docs-lx/openwrt-vpn-ssid.md) ([RU](docs-lx/openwrt-vpn-ssid.ru.md)) · [installer scripts](scripts-lx/openwrt/README.md) |
@@ -390,13 +393,13 @@ Use the `chrome`, `firefox` or `safari` fingerprint and leave `key_share` empty 
 | `lx-test/`, `scripts-lx/openwrt/` | sample configs and live stands; the router installer for `lxd` |
 | `transport/v2rayxhttp/`, `option/v2ray_xhttp.go` | XHTTP |
 | `transport/wireguard/device_awg.go`, `option/wireguard_awg.go`, `submodules/wireguard-go` | AmneziaWG |
-| `protocol/masque/`, `option/masque_lx.go` | MASQUE / CONNECT-IP |
+| `protocol/masque/`, `option/masque_lx.go`, `option/masque_client_lx.go` | MASQUE / CONNECT-IP: the `masque` outbound and the WARP layer of `masque-client` |
 | `protocol/chain/`, `option/chain_lx.go` | `chain` |
 | `common/tls/` (`*_lx*`), `submodules/utls` | REALITY key share, fragmentation, fingerprint presets |
 | `common/sniff/*_lx.go` | sniffers |
 | `dns/transport/group/`, `common/dnstrack/` | DNS group and the query trace behind `SubscribeDNSQueries` |
 | `experimental/libbox/`, `daemon/` (`lx:` seams), `lxd/` | `CommandClient` extensions and the daemon |
-| `submodules/sing-tun`, `submodules/gvisor` | fork submodules for the TUN stack |
+| `submodules/sing-tun` | fork submodule for the TUN stack |
 
 ## Support the project
 

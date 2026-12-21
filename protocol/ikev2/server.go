@@ -2,7 +2,6 @@ package ikev2
 
 import (
 	"context"
-	"crypto/tls"
 	"net"
 	"net/netip"
 	"sync"
@@ -17,8 +16,9 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	ikev2transport "github.com/sagernet/sing-box/transport/ikev2"
-	ikev2 "github.com/sagernet/sing-box/internal/singikev2"
+	"github.com/sagernet/sing-box/service/oomkiller"
+	"github.com/sagernet/sing-box/transport/device"
+	"github.com/sagernet/sing-ikev2"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
@@ -45,10 +45,7 @@ type ServerEndpoint struct {
 	dnsRouter      adapter.DNSRouter
 	serverOptions  ikev2.ServerOptions
 	server         *ikev2.Server
-	certProvider   adapter.CertificateProviderService
-	certSharedTag  string
-	certInline     bool
-	device         ikev2transport.Device
+	device         device.Device
 	localAddresses []netip.Prefix
 	started        atomic.Bool
 }
@@ -81,30 +78,15 @@ func NewServerEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 		return nil, err
 	}
 	if options.CertificateProvider != nil {
-		if options.CertificateProvider.IsShared() {
-			certificateProviderManager := service.FromContext[adapter.CertificateProviderManager](ctx)
-			if certificateProviderManager == nil {
-				return nil, E.New("missing certificate provider manager in context")
-			}
-			serverEndpoint.certSharedTag = options.CertificateProvider.Tag
-		} else {
-			certificateProviderRegistry := service.FromContext[adapter.CertificateProviderRegistry](ctx)
-			if certificateProviderRegistry == nil {
-				return nil, E.New("missing certificate provider registry in context")
-			}
-			provider, providerErr := certificateProviderRegistry.Create(ctx, logger, "", options.CertificateProvider.Type, options.CertificateProvider.Options)
-			if providerErr != nil {
-				return nil, E.Cause(providerErr, "create inline certificate provider")
-			}
-			serverEndpoint.certProvider = provider
-			serverEndpoint.certInline = true
+		certificateProviderManager := service.FromContext[adapter.CertificateProviderManager](ctx)
+		if certificateProviderManager == nil {
+			return nil, E.New("missing certificate provider manager in context")
 		}
-		serverOptions.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if serverEndpoint.certProvider == nil {
-				return nil, E.New("certificate provider is not started")
-			}
-			return serverEndpoint.certProvider.GetCertificate(hello)
+		certificateProvider, providerErr := certificateProviderManager.Resolve(ctx, logger, options.CertificateProvider)
+		if providerErr != nil {
+			return nil, providerErr
 		}
+		serverOptions.GetCertificate = certificateProvider.GetCertificate
 	}
 	server, err := ikev2.NewServer(serverOptions)
 	if err != nil {
@@ -174,40 +156,20 @@ func (s *ServerEndpoint) buildServerOptions(ctx context.Context, options option.
 		SplitDNSDomains:  options.SplitDNSDomains,
 		Timing:           buildTimingOptions(options.IKEv2ProtocolOptions),
 		NewOutboundQueue: func(write func(buffers []*buf.Buffer)) ikev2.OutboundQueue {
-			return ikev2transport.NewOutboundQueue(write)
+			return s.device.NewOutboundQueue(write)
 		},
 		IncomingPacketHeadroom: func() int {
-			if s.device == nil {
-				return 0
-			}
 			return s.device.FrontHeadroom()
 		},
 		OnRejectedPackets: func(packets []ikev2.RejectedPacket) {
-			writeRejectedPackets(s.logger, packets)
+			writeRejectedPackets(s.device, s.logger, packets)
 		},
 	}, nil
 }
 
 func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
-	if s.certInline && s.certProvider != nil {
-		err := scope.Start("certificate provider", s.certProvider, stage)
-		if err != nil {
-			return err
-		}
-	}
 	switch stage {
 	case adapter.StartStateInitialize:
-		if s.certSharedTag != "" {
-			manager := service.FromContext[adapter.CertificateProviderManager](s.ctx)
-			if manager == nil {
-				return E.New("missing certificate provider manager in context")
-			}
-			provider, found := manager.Get(s.certSharedTag)
-			if !found {
-				return E.New("certificate provider not found: ", s.certSharedTag)
-			}
-			s.certProvider = provider
-		}
 		scope.Add(func() error {
 			s.cancelLoop()
 			return nil
@@ -216,7 +178,9 @@ func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
 		deviceOptions := newDeviceOptions(s.ctx, s.logger, s, s.options.IKEv2EndpointOptions, time.Duration(s.options.UDPTimeout), s.serverOptions.TunnelMTU(), s.options.Address)
 		deviceOptions.PacketFrontHeadroom = packetFrontHeadroom
 		deviceOptions.PacketRearHeadroom = packetRearHeadroom
-		tunnelDevice, err := ikev2transport.NewDevice(deviceOptions)
+		deviceOptions.Route = s.routeOutbound
+		deviceOptions.MemoryPressure = oomkiller.MemoryPressure(s.ctx)
+		tunnelDevice, err := device.New(*deviceOptions)
 		if err != nil {
 			return err
 		}
@@ -349,7 +313,7 @@ func (s *ServerEndpoint) PortMTU() uint32 {
 }
 
 func (s *ServerEndpoint) UpstreamPort() any {
-	return s.device.UpstreamPort()
+	return s.device
 }
 
 func (s *ServerEndpoint) AttachReturn(returnPath tun.Return) error {
@@ -361,7 +325,7 @@ func (s *ServerEndpoint) DetachReturn(returnPath tun.Return) error {
 }
 
 func (s *ServerEndpoint) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
-	return s.judgeFlow(s.server.AuthenticatedUsername(source.Addr()), s.localAddresses, network, source, destination, firstPacket)
+	return s.judgeFlow(s.ctx, s.server.AuthenticatedUsername(source.Addr()), s.localAddresses, network, source, destination, firstPacket)
 }
 
 func (s *ServerEndpoint) NewDNSPacket(payload []byte, source M.Socksaddr, destination M.Socksaddr, writer N.PacketWriter) {
@@ -374,9 +338,14 @@ func (s *ServerEndpoint) WritePackets(packets [][]byte) error {
 	}
 	rejectedPackets, err := s.server.WriteDataPacketsByDestination(packets)
 	if len(rejectedPackets) > 0 {
-		writeRejectedPackets(s.logger, rejectedPackets)
+		writeRejectedPackets(s.device, s.logger, rejectedPackets)
 	}
 	return err
+}
+
+func (s *ServerEndpoint) routeOutbound(packet []byte) *tun.OutboundQueue {
+	outboundQueue, _ := s.server.RouteOutbound(packet).(*tun.OutboundQueue)
+	return outboundQueue
 }
 
 func (s *ServerEndpoint) writePacketBuffersByDestination(packetBuffers []*buf.Buffer) error {
@@ -386,7 +355,7 @@ func (s *ServerEndpoint) writePacketBuffersByDestination(packetBuffers []*buf.Bu
 	}
 	rejectedPackets, err := s.server.WriteDataPacketBuffersByDestination(packetBuffers)
 	if len(rejectedPackets) > 0 {
-		writeRejectedPackets(s.logger, rejectedPackets)
+		writeRejectedPackets(s.device, s.logger, rejectedPackets)
 	}
 	return err
 }

@@ -21,8 +21,8 @@ explicitly.
       "build_overflow": "wait"
     },
     "buffers": {
-      "read_datagram_count": 8,
-      "send_by_mtu": true
+      "send_by_mtu": true,
+      "receive_copy": "memory"
     },
     "connected_socket": true
   },
@@ -39,7 +39,8 @@ explicitly.
   "sniff_guard": {
     "tls": { "method": "record_fragment" },
     "quic": { "method": "decoy_first_byte" }
-  }
+  },
+  "fast_fail": true
 }
 ```
 
@@ -53,6 +54,7 @@ explicitly.
   - [`lx.detour.strip` — filters for a node without a kernel socket](#lxdetourstrip--filters-for-a-node-without-a-kernel-socket)
 - [`lx.sniff_guard` — guard against rerouting by SNI](#lxsniff_guard--guard-against-rerouting-by-sni)
   - [Node TLS keys and the block](#node-tls-keys-and-the-block)
+- [`lx.fast_fail` — a refusal to the app when a tunnel cannot deliver the connection](#lxfast_fail--a-refusal-to-the-app-when-a-tunnel-cannot-deliver-the-connection)
 - [Removed keys](#removed-keys)
 
 ---
@@ -74,8 +76,9 @@ error. `buffers` and `connected_socket` work in every build.
 | `idle.lazy_build` | bool | `false` | Endpoints start torn down; the device is built on the first dial. Requires `idle.suspend` |
 | `idle.build_max` | integer ≥ 0 | `0` = no cap | At most N devices built at once |
 | `idle.build_overflow` | `wait` \| `build` | `wait` | When all `build_max` devices carry live connections: wait within the dial deadline, or build above the cap with a warning |
-| `buffers.read_datagram_count` | integer 1–128 | `128`, as upstream | How many datagrams are reserved per socket read. Linux and Android, tunnels without `detour` |
-| `buffers.send_by_mtu` | bool | `true` | Size the buffers read from the stack by the tunnel MTU instead of 64 KiB. `false` is for diagnostics |
+| `buffers.read_datagram_count` | integer 1–128 | `128` | Deprecated: accepted, does nothing on the 1.15 line, a warning is printed |
+| `buffers.send_by_mtu` | bool | `false` | `false` — upstream's algorithm (read into the shared slab, copy into a small buffer). `true` — read a single packet straight into a buffer sized for the MTU plus the AWG layout, no copy |
+| `buffers.receive_copy` | `auto` \| `memory` \| `speed` | `memory` | Copy a received transport message into a small buffer: `auto` as upstream (darwin/ios only), `memory` on every platform, `speed` never |
 | `connected_socket` | bool | `false` | Connect the tunnel socket to the server address in single-peer mode. Linux and Android |
 
 **Sleep and device builds.** Timelines for the idle keys and the recommended mobile configuration
@@ -93,18 +96,24 @@ are in [lx-energy.md](lx-energy.md), the victim order for `build_max` in
 **The tunnel socket.** `buffers` and `connected_socket` apply only to a tunnel without `detour`:
 a tunnel through `detour` has no socket of its own.
 
-- `buffers.read_datagram_count`. A tunnel keeps a 64 KiB buffer per datagram it may read at once,
-  in each of its two receive routines (IPv4 and IPv6), for as long as it is up: 16.4 MiB at 128,
-  about 1 MiB at 8. An idle tunnel takes almost no physical memory, but the Go heap grows: it
-  counts toward the runtime memory limit, pushes garbage collection further out, and the buffers
-  become physical with the first traffic. The more tunnels, the smaller the value: `8` for a
-  tunnel or two on a weak machine, `1` or `2` for tens and hundreds; speed at `1` is not measured
-  on the release build. Below 128 the socket is created without receive coalescing (UDP GRO);
-  send coalescing (UDP GSO) stays. On fast links and a real NIC the batch and GRO may pay off, so
-  the default stays as upstream. Accepted and ignored on macOS and Windows.
-  [Measurements](../SPECS/TASKS/158-WG_QUEUED_PACKET_BUFFERS/SPEC.md).
-- `buffers.send_by_mtu: false` brings back 64 KiB buffers read from the stack. It is for
-  narrowing down a problem, to rule the MTU-sized buffers out.
+- `buffers.read_datagram_count`: deprecated, accepted and does nothing on the 1.15 line; loading a
+  config with it prints a deprecation warning. Upstream now reads a batch into one buffer of about
+  128 KiB, so an endpoint's heap no longer grows with the batch size (the former 16.4 MiB per
+  node at 128 is gone). The 1–128 range check stays.
+- `buffers.send_by_mtu`. `false` (default) is upstream's algorithm: a batch is read into the
+  shared slab, then each packet is copied into a small buffer. `true` is ours: a stack that hands
+  over one packet per read reads it straight into a buffer of its own, sized for the tunnel MTU
+  plus the AmneziaWG layout (S4 in front, AWG 3.x tail behind), with no copy. The default is
+  to be chosen by measurement on NanoPi at the normal MTU and at mtu 9000.
+- `buffers.receive_copy` says whether a received transport message is copied into a small buffer.
+  `auto` is as upstream (copied on darwin and ios only); `memory` (default) copies on every
+  platform; `speed` never copies. A TUN that merges written packets in place keeps the slab
+  regardless of the value.
+- While an AmneziaWG layout is in use (`s4 > 0`, `content_padding_addition` or `random_trailers`),
+  every outbound packet sits in a buffer of its own laid out behind S4 with room for the tail (a
+  small buffer when it fits, otherwise a sized one), because packets in the shared slab are only
+  64 bytes apart. Plain WireGuard keeps upstream's path.
+  [Details](../SPECS/TASKS/158-WG_QUEUED_PACKET_BUFFERS/SPEC.md).
 - `connected_socket` applies to a tunnel with one peer, a fixed server address and no
   `listen_port`. The socket is connected to the server, so the kernel keeps the route instead of
   looking it up per datagram; on a weak board that is a few percent of upload
@@ -125,6 +134,7 @@ a tunnel through `detour` has no socket of its own.
 | `lx.wg.idle.<key> must be >= 0` | A negative duration or `build_max` |
 | `lx.wg.idle.build_overflow must be "wait" or "build"` | An unknown value |
 | `lx.wg.buffers.read_datagram_count must be between 1 and 128` | `0`, a negative value or above 128 |
+| `lx.wg.buffers.receive_copy must be auto, memory or speed` | An unknown value |
 | `lx.wg.<old key> is moved to lx.wg.idle.<new key>` | A flat key of the old layout, see [Removed keys](#removed-keys) |
 
 ## `lx.masque` — MASQUE outbounds
@@ -140,6 +150,11 @@ a tunnel through `detour` has no socket of its own.
 Priority: the node's `idle_timeout`, then `lx.masque.idle_timeout`, otherwise off. An explicit
 `"0"` on a node keeps its tunnel up whatever the global value is. A MASQUE session is built
 lazily anyway, so there is no cap here.
+
+On the 1.15 line the key also applies to every `masque-client` endpoint, which has no key of its
+own. There only the tunnel sleeps: the network stack stays and the next dial or outgoing packet wakes the
+tunnel, but WARP resets the connections opened before the sleep
+([rules of the sleep](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/ALGORITHM.md)).
 
 **Load error:** `lx.masque.idle_timeout must be >= 0` — a negative duration.
 
@@ -227,7 +242,7 @@ the key the mode is `clamp`, for chain positions and under a plain `detour` alik
 
 | Node below | Capacity |
 |---|---|
-| `masque`, `wireguard` (endpoint and legacy outbound), `openvpn-client`, `openconnect` | its effective `mtu` (after its own alignment, recursively downwards) |
+| `masque`, `masque-client`, `wireguard` (endpoint and legacy outbound), `openvpn-client`, `openconnect` | its effective `mtu` (after its own alignment, recursively downwards) |
 | `tailscale` endpoint | `system_interface_mtu`, else 1280 |
 | `selector`, `urltest` | min over all reachable members, recursively |
 | `chain-hop` `<chain>#<i>` | min of its position and the hop below: the position may be off or pick `direct`, and the node above must fit in every state; hop 0 — its position |
@@ -244,12 +259,12 @@ unparsed address counts as IPv6; a WG endpoint takes its family from `peers[0].a
 | Node above | Field | Limit | Overhead v4 / v6 |
 |---|---|---|---|
 | `wireguard` | `mtu` | `capacity − 32 − s4 − ipudp` (`s4` = AmneziaWG transport padding, 0 for plain WG) | 60 / 80 (+ `s4`) |
-| `masque` | `mtu` | `capacity − 51 − ipudp` | 79 / 99 |
+| `masque`, `masque-client` | `mtu` | `capacity − 51 − ipudp` | 79 / 99 |
 | `hysteria2`, `tuic`, `hysteria` | `initial_packet_size` (+ `disable_path_mtu_discovery: true`) | `capacity − ipudp`, clamped 1200…1452 | — |
 | `openvpn-client`, `openconnect` | — | not derived; one warning if there is capacity below the node | unknown |
 
 **IPv6 floor.** A tunnel that carries IPv6 inside is never aligned below 1280: a `wireguard`
-endpoint with an IPv6 prefix in `address`, and `masque` always. gvisor silently refuses to bring
+endpoint with an IPv6 prefix in `address`, and `masque`/`masque-client` always. The userspace stack silently refuses to bring
 up IPv6 on a link with a smaller MTU, and a dead IPv6 inside the tunnel is worse than fragments.
 When the path leaves less than 1280, the tunnel gets 1280 and a Warn line (`… is above the path:
 … leaves 1220 bytes, below the IPv6 minimum 1280; outer packets will be fragmented`). A tunnel
@@ -645,6 +660,45 @@ Upstream node keys work in any state of the block:
   there. The hybrid ClientHello is 1.5–1.9 KB, which is two TCP segments. Whether a split
   helps on a network that drops that first flight is a property of that network. The other
   option is `key_share` ([protocols-transports.md §5.2](protocols-transports.md#52-fingerprints-and-the-hybrid-key-share)).
+
+## `lx.fast_fail` — a refusal to the app when a tunnel cannot deliver the connection
+
+`lx.fast_fail` checks a tunnel outbound in the early rule pass, on the first packet of a flow. If
+the tunnel by its own settings cannot deliver the flow, the app gets a refusal ("connection
+refused") and moves on to the site's next address by itself, for example from IPv6 to IPv4.
+Without the key, such a TCP connection behind a `sniff` line reaches the app as accepted and then
+broken right away, and the app does not move on to another address. By default the key is absent
+and the core behaves like upstream; the key works in any build.
+
+| Key | Type | Default | What it sets |
+|---|---|---|---|
+| `fast_fail` | `true` \| `false` \| object | off | `true` — both checks; an object — only those set to `true` |
+| `fast_fail.ip_version` | bool | `false` | refuse if the tunnel has no address of the destination's IP version, or its MTU is below 1280 for IPv6 |
+| `fast_fail.allowed_ips` | bool | `false` | refuse if the destination address is outside the tunnel peers' `allowed_ips` |
+
+The refusing outbounds are `wireguard` endpoints (WireGuard, AmneziaWG, WARP over WireGuard) — by
+their config, without waking them — the client `openvpn` and `openconnect` — by the current
+session's addresses — and, on the 1.15 line, the `masque-client` endpoint — by its `address`, without
+waking it, or without `address` by the addresses of the current session; `masque-client` has no
+`allowed_ips` check. Other outbounds never refuse. UDP is checked with no other key. TCP behind a
+`sniff` line is checked only if that line carries `tcp_lookahead`:
+
+```jsonc
+"lx": { "fast_fail": true },
+"route": {
+  "rules": [
+    { "action": "sniff", "tcp_lookahead": { "ip_version": [6] } }
+  ]
+}
+```
+
+This is the recommended form: only TCP over IPv6 goes further down the rules without a name, and
+IPv4 stops at `sniff`, as without the key. `tcp_lookahead` can only narrow `lx.fast_fail`;
+an enabled `tcp_lookahead` without `lx.fast_fail` is a load error.
+
+📖 The two rule passes, the `tcp_lookahead` forms, the algorithm step by step, examples, load
+error texts and limitations are in [lx-connection-path.md](lx-connection-path.md#8-lxfast_fail-a-refusal-from-a-tunnel-that-cannot-deliver-the-connection).
+Task: [lx.fast_fail](../SPECS/TASKS/187-FAST_FAIL/SPEC.md).
 
 ## Removed keys
 

@@ -15,7 +15,7 @@ A reference to every field of the downstream protocol and transport features of
 |---------|-----------|-------------------|---------|
 | **XHTTP** transport (Xray "splithttp"/"xhttp") | `with_xhttp` | `transport` block of a VLESS / VMess / Trojan outbound | [§1](#1-xhttp-transport) |
 | **AmneziaWG 2.0/3.x** (AWG2, AWG3) obfuscation | `with_awg` | promoted fields on a `wireguard` endpoint | [§2](#2-amneziawg-203x-awg2-awg3) |
-| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` + `with_gvisor` | `outbounds[].type: "masque"` | [§3](#3-masque-outbound-connect-ip--warp) |
+| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` | `outbounds[].type: "masque"` | [§3](#3-masque-outbound-connect-ip--warp) |
 | **REALITY** client (hybrid key share, `key_share`, fragmentation) and **VLESS `encryption`** | — (REALITY inside `with_utls`) | `tls` block of a TLS-over-TCP outbound; flat `encryption` field on `vless` | [§5](#5-reality-and-vless-encryption) |
 | **TrustTunnel** outbound and inbound (AdGuard VPN protocol) | `with_trusttunnel` (+ `with_quic` for HTTP/3), in `LX_TAGS` since lx.21, not in the AAR | `outbounds[].type` / `inbounds[].type: "trusttunnel"` | [§6](#6-trusttunnel-outbound-and-inbound) |
 
@@ -48,7 +48,7 @@ transport: it would defeat the obfuscation. The error texts:
 
 - XHTTP without `with_xhttp` → `XHTTP transport requires the with_xhttp build tag`
 - AWG field without `with_awg` → `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg`
-- `masque` outbound without `with_quic`+`with_gvisor` → the `masque` type is not registered (`unknown outbound type: masque`)
+- `masque` outbound without `with_quic` → the `masque` type is not registered (`unknown outbound type: masque`)
 - `trusttunnel` without `with_trusttunnel` → `trusttunnel is not included in this build, rebuild with -tags with_trusttunnel` (only in a custom build without the tag: `lx-build` carries it since lx.21, the Android AAR does not; which builds carry TrustTunnel is in [§6](#6-trusttunnel-outbound-and-inbound))
 
 ---
@@ -91,6 +91,7 @@ transport: it would defeat the obfuscation. The error texts:
   - [3.10 Migrating from the old shape](#310-migrating-from-the-old-shape)
   - [3.11 Examples](#311-examples)
   - [3.12 Common footguns](#312-common-footguns)
+  - [3.13 The `masque-client` endpoint](#313-the-masque-client-endpoint)
 - [4. gRPC transport](#4-grpc-transport)
   - [4.1 `service_name`: the Xray forms](#41-service_name-the-xray-forms)
 - [5. REALITY and VLESS `encryption`](#5-reality-and-vless-encryption)
@@ -808,8 +809,9 @@ Notes:
 ## 3.1 What it is
 
 A `masque` outbound carries whole IP packets over HTTP/3 or HTTP/2 using CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)),
-primarily for Cloudflare WARP. The build needs `with_quic` and `with_gvisor`, both in the default
-`LX_TAGS`. The core takes keys and addresses ready from the config: the client registers the
+primarily for Cloudflare WARP. The build needs `with_quic`, in the default `LX_TAGS`. On the 1.15
+line the userspace stack is upstream's generic stack device (`transport/device`), with no GRO in
+front of it. The core takes keys and addresses ready from the config: the client registers the
 device.
 
 > ⚠️ A top-level `dns` block is required: the outbound resolves domains through the DNS router.
@@ -836,7 +838,7 @@ device.
 | `tls` | object | — | — | the standard outbound TLS block — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Same container every other TLS outbound uses. Ignored by masque on every `vhttp`, with one warning line per node: `alpn` (ALPN follows `vhttp`), `utls`, `reality`, `ech`, `kernel_tx`, `kernel_rx` and an `engine` other than `go`; the node comes up as if they were absent |
 | `uri` | string | — | per profile³ | CONNECT-IP request URI |
 | `mtu` | int | — | `1280` | userspace-stack MTU. On `h2`, max `16000` (one IP packet = one HTTP/2 DATA frame). Nodes above masque (via `detour`, a group, or on a `chain` position) get a packet size that fits this `mtu` automatically: `mtu` on tunnels, `initial_packet_size` and PMTUD off on hysteria2/tuic/hysteria (at 1280: 1232 for an IPv6 server, 1252 for IPv4; [lx-block.md](lx-block.md#lxdetourmtu_align--path-mtu--packet-size-alignment)). The outer QUIC to the server starts at `mtu + 51` (clamped 1200…1452) |
-| `idle_timeout` | duration | — | inherits `lx.masque.idle_timeout`, else off | suspend the tunnel after this long with no traffic (frees the gVisor stack, pumps and QUIC keepalive); the next dial rebuilds it. Absent → the global `lx.masque.idle_timeout` ([lx-block.md](lx-block.md)); an explicit `0` or a negative value keeps this node up whatever the global default; only a positive value enables suspend |
+| `idle_timeout` | duration | — | inherits `lx.masque.idle_timeout`, else off | suspend the tunnel after this long with no traffic (frees the userspace stack, pumps and QUIC keepalive); the next dial rebuilds it. Absent → the global `lx.masque.idle_timeout` ([lx-block.md](lx-block.md)); an explicit `0` or a negative value keeps this node up whatever the global default; only a positive value enables suspend |
 | `keep_alive_period` | duration | — | `30s` | QUIC keepalive (h3 only). A negative value disables it |
 | `network_list` | list | — | tcp+udp | L4 protocols routed through the tunnel |
 
@@ -1030,7 +1032,19 @@ keep_alive_period=30s, network_list=tcp+udp — all default. Remember the top-le
    [§3.8](#38-idle-suspend--keepalive).
 
 **📖 Status.** Verified end-to-end on a device over Wi-Fi and LTE: `warp=on`, traffic
-flows over both `h3` and `h2`, idle-suspend and the self-healing reconnect work.
+flows over both `h3` and `h2`, idle-suspend and the self-healing reconnect work. These runs were
+on the 1.14 line, with the gVisor stack.
+
+## 3.13 The `masque-client` endpoint
+
+Upstream 1.15 provides the `masque-client` / `masque-server` endpoints; `masque-client` is
+available next to the `masque` outbound. Their fields are in upstream's
+[docs/configuration/endpoint/masque-client.md](../docs/configuration/endpoint/masque-client.md)
+and [masque-server.md](../docs/configuration/endpoint/masque-server.md). The fork adds a WARP
+layer to `masque-client`: the short form `profile: cloudflare` with the keys `private_key` and
+`public_key`, which expands into upstream's keys — [lx-config.md §4](lx-config.md#masque-client-endpoint--the-warp-layer-spec-110),
+design in [SPEC 110](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md).
+`lx.masque.idle_timeout` applies to it as well; upstream's `on_demand` works alongside.
 
 ---
 

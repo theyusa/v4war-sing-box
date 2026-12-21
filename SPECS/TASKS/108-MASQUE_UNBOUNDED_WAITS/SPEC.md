@@ -84,6 +84,10 @@ bound fired; a cancellation or an earlier deadline of the caller keeps its own e
 chain still satisfies `errors.Is(err, context.DeadlineExceeded)`; on h2 the cause is the socket
 timeout. To lx.sniff_guard either is a timeout, not a fast failure: the attempt is not redone.
 
+On the 1.15 line the outbound `masque` has the same bound. Upstream's endpoint `masque-client`
+bounds the opening of its tunnel by its own overall 15 s deadline (`C.TCPTimeout` in
+`transport/masque/client.go`).
+
 ## 3. Touch zone
 
 | File | What |

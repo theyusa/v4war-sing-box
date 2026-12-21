@@ -32,47 +32,78 @@ Three parts: (1) the **reachability model** — who is reachable right now; (2) 
 
 ### Layer 1 — the reachability model
 
-An endpoint is **reachable** if traffic can reach it right now. A dynamic walk of the active tree (NOT the static `ConsumersOf`/`dependByTag`, which lists ALL members of a selector — we need the *active* choice).
+An endpoint is **reachable** if traffic can reach it right now. On the 1.15 line the reachable
+set is computed by **upstream**: `ReferenceManager` (`route/reference.go`, the commit "Improve idle
+connection management"). We no longer have a walk of our own.
 
-**Seeds** (entry points):
-- **final**: `outboundManager.Default()`.
-- **Rules**: every outbound tag from a rule action (`route`/`bypass`) in `router.Rules()`. The reject/sniff/dns/resolve/hijack-dns actions give no seed.
-- **DNS detours**: the `OutboundTag()` of every DNS transport (`dnsTransportManager.Transports()`). A DNS server is dialed on every resolution — its detour is reachable by definition; without a seed a DNS-only WG endpoint would flap Down/Up around every pause, adding a handshake to the first DNS query of every session.
+**Upstream seeds:**
+- **final**: `outboundManager.Default()`, unless it is shadowed by a rule that always matches.
+- **Rules**: the targets of `route`/`bypass`, with the clash mode taken into account — a rule of an inactive mode gives no seed.
+- **DNS**: the servers DNS rules lead to, the default server, the node resolvers; their `detour`.
+- **Inbounds, services, HTTP clients**: everything that declares `References()`.
+- **An endpoint without `on_demand`**: a seed for itself — it runs regardless of references.
 
-**Walk down** from each seed (visited set = dedup + cycle protection):
+**Walk down:** for a group — `References()` (selector: the current choice; urltest: the selected TCP/UDP and
+the whole `round_robin` pool, SPEC 109), for the rest — `Dependencies()` (the `detour` chain, chain positions).
 
-| Node type | Reachable children |
+**Our seam — three lines in `update()`:**
+
+| Seam | Why |
 |---|---|
-| selector | **only** `Now()` (the current choice), NOT `All()` |
-| urltest round_robin | the **whole** current pool — `ActiveTags()` |
-| urltest legacy (least_test) | `Now()` |
-| ordinary outbound | its `Dependencies()` (the detour chain) |
+| A WG/AWG endpoint under `lx.wg` does not become a seed for itself (`selfSuspendingLx`) | Otherwise every such node is always reachable, and the threshold for unreachable ones would never fire. It is reachable only through the tree. Applies when `idle_suspend`, `lazy_build` or `build_max` is set |
+| A snapshot of the seeds on the routing side (`manualSeedsLx`) | The SPEC 097 edge classes |
+| `publishLx` at the end of `update()` | Hands the set and the edge counters to the router |
 
-The walk is transitive (selector→urltest→endpoints, etc.). Implementation: `reachableSet`/`walkReachable` in [`route/reachability_lx.go`](../../../route/reachability_lx.go) — pure functions decoupled from `*Router` through a `resolve` closure (unit-testable with stubs).
+**The SPEC 097 edge counters** (`countSelectionRefs` in `route/reference_lx.go`) are derived from the finished
+set in one pass, without a descent: a seed on the routing side and a selector's choice are a manual edge;
+urltest references, `detour`, a chain position are auto. The weight is not inherited. A reachable tag without a single edge
+(a seed from DNS, an inbound, a service) gets one auto edge.
 
-**urltest semantics — "a dial wakes, the idle tick puts to sleep".** A health-check probe goes through the node's `DialContext` — that is, an ordinary dial. The same lazy `Up()`-on-dial that serves traffic wakes a sleeping node for a probe. A node in the pool is probed every `interval` → it is not idle → it is not suspended; a node that dropped out of the pool is no longer probed → it will sit idle > threshold → the tick suspends it. A probe does not put the node back to sleep by itself — that is the tick's job, by timeout.
+**urltest semantics — "a dial wakes, the idle tick puts to sleep".** A health-check probe goes through the node's `DialContext`,
+that is, as an ordinary dial, and wakes a sleeping node for the probe. A node in the pool is probed every `interval`
+and is not idle; a node that dropped out is no longer probed and falls asleep.
 
-**Gating probes by group reachability.** The feedback loop has a cost too: after the selector moves away from a urltest group, its ticker would keep probing until `idle_timeout` (default 30m = 10 cycles over N nodes), each probe waking the sleeping members (a handshake) for nothing. So `loopCheck` asks `adapter.ReachabilityReporter` (the Router, from ctx) before a probe: **an unreachable group skips the probe cycle** (the ticker is alive, `idle_timeout` will finish it; returning traffic via `Touch` — or the return of reachability — resumes probes immediately). With the feature off (`lx_idle_suspend: 0`) or without the build tag the reporter answers `true` for everything — the gate does not interfere, the behavior is bit-for-bit upstream. The cost is agreed: the history of an unreachable group goes stale, and the first selection after the return is made from stale history — exactly as today after `idle_timeout`.
+**Gating probes by group reachability.** After the selector moves away from a urltest group, its ticker would keep
+probing until `idle_timeout`, waking the sleeping members for nothing. `loopCheck` asks
+`adapter.ReachabilityReporter` (the Router) before a probe and skips the cycle while the group is unreachable.
 
-**Invalidation of the first selection.** `performUpdateCheck` invalidates the reach cache on **any** change of the selected node, including the nil→first selection transition (previously the first selection did not invalidate the cache: a cache computed on the cold-start fallback node hung stale until the next auto-switch — the wrong node was kept alive, and the real one was put to sleep).
+**Differences from the walk of the 1.14 line.** There are more seeds (clash mode, inbounds, services, HTTP clients);
+a DNS server that no rule leads to is not a seed (previously any one was).
 
-### Layer 2 — the reachability cache and invalidation (event-driven)
+### Layer 2 — publication and events
 
-A full walk on every tick is wasteful (it hits the very goal of saving). The reachable set is cached and recomputed **only when the active tree has changed**:
-- `r.reachDirty atomic.Bool` — "dirty" (starts as `true`).
-- `r.reachCache map[string]bool` under `r.reachMu sync.RWMutex`.
-- `InvalidateReachability()` (implements `adapter.ReachabilityInvalidator`) sets the flag. The walk is NOT under the cache lock (it calls groups with their locks → a lock-order deadlock risk): we compute outside the lock and publish under the lock.
+The recomputation is started by upstream: `ReferenceManager` is subscribed to updates of `urltest.HistoryStorage`, to a change of
+the clash mode, to device pause and wake-up; the computation runs in its goroutine, not on the dial path.
 
-Invalidation points (via `service.FromContext[ReachabilityInvalidator]`, so that `protocol/group` does not import `route`):
-
-| Point | File |
+| Event | Who notifies |
 |---|---|
-| `Selector.SelectOutbound` — right after the upstream atomic `Swap`, only on a real change of the choice | `protocol/group/selector.go` |
-| urltest legacy auto-switch | `protocol/group/urltest.go` |
-| rebuild of the pool `balancer.onChange` | `protocol/group/urltest_balance_lx.go` |
-| config/router reload | the Router is recreated |
+| `Selector.SelectOutbound` | upstream: `history.NotifyUpdated` right after the atomic `Swap`, only on a real change of the choice |
+| a urltest selection, including the first one | upstream |
+| rebuild of the `round_robin` pool | `balancer.onChange` → `history.NotifyUpdated` (our code, SPEC 019) |
+| a selection moved by the SPEC 054 penalty | `history.NotifyUpdated` (our code) |
+| config reload | a new Box, a new manager |
 
-Between events the tick reads the cache and makes one idle comparison per endpoint — no walk.
+The result is `referenceSnapshotLx` in `Router.referenceLx` (`atomic.Pointer`). The tick reads it and makes
+one idle comparison per endpoint. Before the first publication (the first `update()` is moved out of start,
+SPEC 136) the tick puts nothing to sleep, and `OutboundReachable` answers `true`.
+
+**`on_demand` and our layer — one owner of the device.** Upstream puts an `on_demand` node to sleep as soon as
+its reference is gone or the device goes into pause (`SetKeepIdleConnections`), and wakes a suspended
+device from the transport on the dial, listen and packet paths. Previously both calls acted on
+`device` bypassing our accounting. Now (`protocol/wireguard/endpoint_ondemand_lx.go`):
+
+| Upstream call | What happens |
+|---|---|
+| `SetKeepIdleConnections(false)` | The node falls asleep immediately, without the threshold and without the live-traffic gates (this is how `on_demand` is meant to work), but through our accounting: `asleep`, the freeing clock, a ceiling notification. A listening, switched-off or being-built node is not touched |
+| `SetKeepIdleConnections(true)` | Only what `on_demand` itself put to sleep is woken. A node that fell asleep by the threshold or is not built waits for traffic; a switched-off one waits for the switch |
+| Wake-up from the transport (`resume()`) | Goes through the `wakeByTrafficLx` hook: the state is cleared together with bringing the device up. A switched-off node is not woken, a freed one is built only by a dial through the ceiling |
+
+The last row closes a hole of the 1.15 line: a routed packet brought a suspended device up
+inside the transport, the node ran in the `asleep` state, and the tick, which suspends only on the
+"awake → asleep" transition, no longer suspended it; a node switched off by hand (SPEC 106) was woken the same way.
+
+`on_demand: true` and the `lx.wg` keys combine: an `on_demand` node falls asleep as soon as its reference is gone,
+the rest by the thresholds; freeing, lazy build and the ceiling apply to all.
 
 ### Layer 3 — the endpoint side (idle accounting, Down/Up)
 
@@ -91,7 +122,7 @@ if reachable:
     eff = reachableThreshold                    // opt-in long window
 if IdleSince() < eff: exit
 if !started.Load(): exit                        // already down (guard / awg-chain / closed)
-if endpoint.ActiveTCPFlows() > 0: exit          // live TCP flows in the gVisor stack (no stamp)
+if endpoint.ActiveTCPFlows() > 0: exit          // live TCP flows in the stack (no stamp)
 delta = endpoint.TransferTotals() - lastTransferSum   // rx+tx from IpcGet, candidates only
 lastTransferSum += delta
 if delta >= 4096:                               // real (non-TCP) traffic of established flows
@@ -103,7 +134,7 @@ if idleAsleep.CAS(false→true):
 ```
 
 **The live-traffic gates** close a blackhole: activity used to be counted only by dials, while the data of an established connection goes app→conn→netstack→device without entering the protocol Endpoint — an endpoint with a live download that fell out of the active tree (the selector moved away, the pool was rebuilt) was shut down in the middle of the transfer, breaking the promise of `interrupt_exist_connections=false`. Two gates, both outside the hot path (only for suspend candidates):
-1. **`ActiveTCPFlows()`** — the `TCP.CurrentEstablished` gauge of the device's gVisor stack: an exact sign of live TCP flows (downloads, push sockets), **immune to WG keepalive/rekey**. Without a stamp — as soon as the last flow closes, the endpoint is idle again. For a device with a system interface (no stack) the gauge = 0.
+1. **`ActiveTCPFlows()`** — the `TCP.CurrentEstablished` gauge of the device's gVisor stack: an exact sign of live TCP flows (downloads, push sockets), **immune to WG keepalive/rekey**. Without a stamp — as soon as the last flow closes, the endpoint is idle again. For a device with a system interface (no stack) the gauge = 0. This is the 1.14 line. On 1.15 the `tun.Go` stack keeps no such gauge, so the device counts the TCP connections that end in its stack (`device_stack_flows_lx.go`): a dial through it (+1 on success, −1 on the first `Close`) and a connection a peer opens into it (+1 when the stack hands it to the handler, −1 when the handler reports it closed). A connection the far side has finished but the owner has not closed yet still counts (errs towards staying awake). A tun flow the router forwards to the endpoint packet by packet (pre-match `PreMatchFlow`: no `sniff` or other rule that needs the stream before the route) never ends in the stack and is not counted, on 1.14 neither; for it only gate 2 works. The same gate guards the build budget's eviction ([SPEC 097](../097-LAZY_WG_DEVICE_BUILD/SPEC.md)).
 2. **A threshold on the counter delta** (`delta >= 4096` bytes between decisions) — for non-TCP traffic (QUIC/UDP flows). A **threshold** specifically, not "the counters moved": keepalive (32 B/interval) and periodic rekey (~240 B/~2 min) move rx/tx constantly — a bare "changed" check would never put a peer with `persistent_keepalive` to sleep, burying the main saving (silencing the keepalive timers). The noise stays far below the threshold; a live flow breaks through it instantly. The agreed cost: a **silent** QUIC flow (rare pings) will not reach the threshold and will be put to sleep — QUIC re-establishes/migrates, the case is accepted.
 
 **`resumeOnDial()`** — at the start of every dial:
@@ -179,7 +210,7 @@ flowchart TD
     IDLE -- no --> OUT3([exit: too early])
     IDLE -- yes --> ST{started?}
     ST -- no --> OUT4([exit: already down - guard/closed])
-    ST -- yes --> TCP{"ActiveTCPFlows() > 0?\n(gVisor CurrentEstablished)"}
+    ST -- yes --> TCP{"ActiveTCPFlows() > 0?\n(CurrentEstablished)"}
     TCP -- yes --> OUT5([exit: live TCP flows])
     TCP -- no --> DELTA{"delta rx+tx >= 4096 B\nsince the last decision?"}
     DELTA -- yes --> STAMP[stampActivity - reset the clock] --> OUT6([exit: live UDP/QUIC traffic])
@@ -260,7 +291,7 @@ Idle-suspend relies on the stable device API of the vendored base (see [SPEC 003
 - The fields `option.LXWGIdleOptions.Suspend` / `SuspendReachable badoption.Duration` / `Teardown *badoption.Duration` in [`option/lx.go`](../../../option/lx.go) (SPEC 098).
 - **`lx_idle_teardown`** — the third level (netstack teardown), see §"Third level". The count starts from falling asleep; default = `lx_idle_suspend_reachable`; requires `lx_idle_suspend` to be enabled. The field is a pointer (`*badoption.Duration`), because an explicit `"0"` (no teardown) must differ from absence (inherit the reachable window): with a value type both collapse into one zero, and the kill-switch ceases to exist. The preconditions (`requires lx_idle_suspend`, refusal in a build without the tag) are checked by the presence of the field, not by the size of the window — otherwise an explicit `"0"` would slip past them.
 - **`lx_idle_suspend_reachable`** — the answer to "the round_robin pool is alive 24/7 at zero traffic": a reachable endpoint (a pool member, the selected node, final) that has been idle longer than this window is also shut down and lazily woken by the next dial (~1 handshake RTT on the first packet — so the window MUST be noticeably larger than the main threshold: the wake cost is paid on every "cold" visit). Validation: requires `lx_idle_suspend`; must be `>= lx_idle_suspend`; the **recommendation** is `>= idle_timeout` of all urltest groups above the endpoint (the probes have already died by the time of sleep, otherwise a probe flap; with the group's `passive_check`, SPEC 019, the requirement is softer — probes do not run during live traffic anyway). The live-traffic gates protect live connections through a reachable endpoint from being shut down.
-- **Build tag `with_lx_idle_suspend` (mobile-only).** The tick is compiled only with the tag; it is added to the mobile AAR ([`cmd/internal/build_libbox`](../../../cmd/internal/build_libbox/main.go)), NOT to the desktop `LX_TAGS` (the feature is meant for a phone with a dozen idle nodes; the permanent buffers of a running tunnel on any platform are reduced by `lx.wg.buffers.read_datagram_count`, [158](../158-WG_QUEUED_PACKET_BUFFERS/SPEC.md) §9). A binary without the tag that receives a config with an effective `lx.wg.idle` key **starts and logs one warning** that the block is ignored ([098](../098-LX_ROOT_CONFIG_BLOCK/SPEC.md) §3) — no silent no-op. The gate is `startIdleSuspend` ([`route/reachability_lx.go`](../../../route/reachability_lx.go) / the stub [`route/idle_suspend_stub_lx.go`](../../../route/idle_suspend_stub_lx.go)). The dial hot path (`resumeOnDial`) is NOT split (without the tag `idleAsleep` is never true).
+- **Build tag `with_lx_idle_suspend` (mobile-only).** The tick is compiled only with the tag; it is added to the mobile AAR ([`cmd/internal/build_libbox`](https://github.com/Leadaxe/sing-box-lx/blob/lx/cmd/internal/build_libbox/main.go)), NOT to the desktop `LX_TAGS` (the feature is meant for a phone with a dozen idle nodes; the permanent buffers of a running tunnel on any platform are reduced by `lx.wg.buffers.read_datagram_count`, [158](../158-WG_QUEUED_PACKET_BUFFERS/SPEC.md) §9). A binary without the tag that receives a config with an effective `lx.wg.idle` key **starts and logs one warning** that the block is ignored ([098](../098-LX_ROOT_CONFIG_BLOCK/SPEC.md) §3) — no silent no-op. The gate is `startIdleSuspend` ([`route/reachability_lx.go`](../../../route/reachability_lx.go) / the stub [`route/idle_suspend_stub_lx.go`](../../../route/idle_suspend_stub_lx.go)). The dial hot path (`resumeOnDial`) is NOT split (without the tag `idleAsleep` is never true).
 - **By default (absent/`0`) — off** (kill-switch): the tick does not start, zero overhead. Orthogonal to the build tag.
 - The tick period: `max(threshold / idleTickDivisor, idleTickFloor)` = `max(XX/2, 5s)` (constants in [`route/reachability_lx.go`](../../../route/reachability_lx.go)). The period is counted from the **main** threshold; the reachable threshold is caught with the same step (a half-tick delay on a multi-minute window does not matter).
 - **The tick is pause-aware**: the ticker is registered in `pause.Manager` (`pause.RegisterTicker`, like the urltest ticker) — when the device is paused (screen off / no network) the tick is silent; the pause callbacks already shut down all WG devices, there is nothing to tick through a pause. The stop channel is passed to the tick goroutine **as a parameter** (Close closes it and nils the field; rereading the field from the loop was a race: a nil channel blocks forever — a goroutine and ticker leak).
@@ -289,21 +320,24 @@ Verified by the unit tests `TestSuspendIfIdle_guardSuspendedNotTouched`, `TestRe
 ## Files
 
 New (lx-owned):
-- [`route/reachability_lx.go`](../../../route/reachability_lx.go) — `//go:build with_lx_idle_suspend` — the walk, the cache, the idle tick (pause-registered), `suspendIdleEndpoints`, `startIdleSuspend`/`stopIdleSuspend`, `OutboundReachable`.
+- [`route/reference_lx.go`](../../../route/reference_lx.go) — no tag: a snapshot of the upstream set, the edge counters, the "not a seed for itself" condition.
+- [`route/reachability_lx.go`](../../../route/reachability_lx.go) — `//go:build with_lx_idle_suspend` — the idle tick (pause-registered), `suspendIdleEndpoints`, `startIdleSuspend`/`stopIdleSuspend`, `OutboundReachable`, `SelectionRefs`.
 - [`route/idle_suspend_stub_lx.go`](../../../route/idle_suspend_stub_lx.go) — `//go:build !with_lx_idle_suspend` — stubs (a warning and no suspend if the option is set, [098](../098-LX_ROOT_CONFIG_BLOCK/SPEC.md) §3; `OutboundReachable`→true).
-- [`route/reachability_common_lx.go`](../../../route/reachability_common_lx.go) — no tag: only `InvalidateReachability`.
-- [`protocol/group/reachability_lx.go`](../../../protocol/group/reachability_lx.go) — the `invalidateReachability(ctx)` hook.
+- [`route/reachability_common_lx.go`](../../../route/reachability_common_lx.go) — no tag: `lxWG`, `QuiesceForShutdown`.
+- [`protocol/wireguard/endpoint_ondemand_lx.go`](../../../protocol/wireguard/endpoint_ondemand_lx.go) — upstream's `on_demand` and the wake-up from the transport through our accounting.
+- [`transport/wireguard/endpoint_suspended_lx.go`](../../../transport/wireguard/endpoint_suspended_lx.go) — the wake-up hook; the seam in `resume()` — three lines.
 
 Changed:
+- [`route/reference.go`](../../../route/reference.go) — three seam lines in `update()`.
 - [`option/lx.go`](../../../option/lx.go) — `LXWGIdleOptions` (`Suspend`, `SuspendReachable`, `Teardown`; moved from `option/route.go` by [098](../098-LX_ROOT_CONFIG_BLOCK/SPEC.md)).
 - [`route/router.go`](../../../route/router.go) — the tick state (+pause callback), `endpoint adapter.EndpointManager` (from ctx), PostStart→`startIdleSuspend()`, stop in Close.
-- [`box.go`](../../../box.go) — registration of the Router as `ReachabilityInvalidator` and `ReachabilityReporter`.
-- [`cmd/internal/build_libbox/main.go`](../../../cmd/internal/build_libbox/main.go) — the tag in `sharedTags` (mobile).
-- [`adapter/outbound.go`](../../../adapter/outbound.go) — the interfaces `IdleSuspendable` (3-arg `SuspendIfIdle`), `ReachabilityInvalidator`, `ReachabilityReporter`.
+- [`box.go`](../../../box.go) — registration of the Router as `ReachabilityReporter`.
+- [`cmd/internal/build_libbox/main.go`](https://github.com/Leadaxe/sing-box-lx/blob/lx/cmd/internal/build_libbox/main.go) — the tag in `sharedTags` (mobile).
+- [`adapter/outbound.go`](../../../adapter/outbound.go) — the interfaces `IdleSuspendable` (3-arg `SuspendIfIdle`), `ReachabilityReporter` (now in `adapter/idle_suspend_lx.go`).
 - [`protocol/wireguard/endpoint.go`](../../../protocol/wireguard/endpoint.go) — the state (+`listenMode`, `lastTransferSum`) + `SuspendIfIdle`/`resumeOnDial`, DNS lookup before wake, `Close` under `resumeMu`, the `resumeOnDial` insertion into the dial gates (without the tag — cheap).
 - [`transport/wireguard/endpoint.go`](../../../transport/wireguard/endpoint.go) — the `suspended` flag (the pause-wake gate), `TransferTotals()`, `ActiveTCPFlows()`.
-- [`transport/wireguard/device_stack.go`](../../../transport/wireguard/device_stack.go) — `CurrentEstablished()` (the gVisor stack gauge).
-- `protocol/group/selector.go`, `urltest.go`, `urltest_balance_lx.go` — invalidation points (including the first selection), the probe gate by `ReachabilityReporter`.
+- [`transport/wireguard/device_stack.go`](../../../transport/wireguard/device_stack.go) — the `flows` field of the stack device; [`device_stack_flows_lx.go`](../../../transport/wireguard/device_stack_flows_lx.go) — `CurrentEstablished()` (on 1.14 the gVisor gauge, on 1.15 the count of dialed connections).
+- `protocol/group/urltest.go` — the probe gate by `ReachabilityReporter`, `balancer.onChange` → `history.NotifyUpdated`. `selector.go` no longer has a SPEC 020 seam.
 
 ## Verified
 
@@ -350,7 +384,7 @@ An example on the client defaults (`30s` / `5m` / teardown by default `5m`): an 
 
 The owner's decision (2026-07-15): the user does not notice 0.5–1 s on the first request after ≥5 min of sleep; a broken connection will be re-established by the app; the feature is mobile-only, it does not touch desktop/router. The gain is not only RAM but also **moving away from the `SetMemoryLimit` ceiling** (§271): the less live heap the unused nodes hold, the rarer the GC cycles of the active ones.
 
-**The scale of the gain (measured on the device, [TEST_PLAN §L3 RESULT](TEST_PLAN_idle_suspend.md)).** Level 3 frees exactly its own: the netstack + the Device objects + goroutines (verified — all Device goroutines go to 0). But the **global `sing/common/buf` pool** (`GetOutboundBuffer → buf.Get`, [pools.go:113](../../../submodules/wireguard-go/device/pools.go)) is shared by the process and survives `Close` by design — on the test config it held 63% of the heap (23.4 MB), so the heap before/after the teardown of 3 nodes barely moved (36.7→36.3 MB). Conclusion: **the main RAM comes from level 1** (recv buffers, −134 MB with 8 nodes), level 3 picks up the netstack (~5.9 MB/node) and is noticeable with MANY nodes. Do not expect miracles from it on a config of three endpoints.
+**The scale of the gain (measured on the device, [TEST_PLAN §L3 RESULT](TEST_PLAN_idle_suspend.md)).** Level 3 frees exactly its own: the netstack + the Device objects + goroutines (verified — all Device goroutines go to 0). But the **global `sing/common/buf` pool** (`GetOutboundBuffer → buf.Get`, [pools.go:113](../../../submodules/wireguard-go/device/pools.go); on the 1.15 line upstream rebuilt the buffers into `packetBuf` slabs, `device/pools.go`, and there is no `GetOutboundBuffer`) is shared by the process and survives `Close` by design — on the test config it held 63% of the heap (23.4 MB), so the heap before/after the teardown of 3 nodes barely moved (36.7→36.3 MB). Conclusion: **the main RAM comes from level 1** (recv buffers, −134 MB with 8 nodes), level 3 picks up the netstack (~5.9 MB/node) and is noticeable with MANY nodes. Do not expect miracles from it on a config of three endpoints.
 
 ### Gates and invariants (the same as for suspend, plus two)
 
@@ -446,7 +480,7 @@ This is an **absolute reading, not an A/B**: it shows that the consumption is sm
 
 1. **The rekey window kills the gain at our thresholds.** A WireGuard session lives `RekeyAfterTime = 120s`, after `RejectAfterTime = 180s` it is invalid ([device/constants.go:17,22](../../../submodules/wireguard-go/device/constants.go)). The client default of the reachable threshold is **5 minutes**, of unreachable ones — 30 seconds + real traffic pauses. That is, by the time of wake-up the session is almost always dead and the handshake happens IN ANY CASE: path A saves nothing, but pays ~0.5 MB per sleeping node (the bind is alive) instead of zero for path B. **A pure loss.**
 2. **A network change (Wi-Fi ↔ LTE) is the norm on mobile, and it hits the selling point.** The keys survive an interface change, but the server remembers the OLD endpoint of the peer. At best, roaming saves it: the first data packet from the new address is decrypted, the server updates the endpoint — a wake without a handshake took place. At worst — the NAT/CGNAT mapping went stale during the sleep, no reply comes, and instead of "+1 RTT" we get **a timeout + retransmit**, i.e. worse than an ordinary handshake. For AWG there is also an unverified path: the junk/I1 obfuscation is tied to the handshake phase, moving with an old session has not been validated in production.
-3. **Three implementation traps** (two burned us in the "GRO off + batch 8" experiment, see [HISTORY](HISTORY.md)): `Device.BatchSize()` = `max(bind, tun)` → the cut must be made CONSISTENTLY in the bind and the TUN, otherwise the `msgsPool` of 8 buffers gets a `[:128]` slice → **a panic at start**; GRO at batch<128 must be off; all of this is synchronous edits of three layers of the submodule. The continuation of the small-batch idea, now as a config setting — [SPEC 158, part 2](../158-WG_QUEUED_PACKET_BUFFERS/SPEC.md).
+3. **Three implementation traps** (two burned us in the "GRO off + batch 8" experiment, see [HISTORY](HISTORY.md)): `Device.BatchSize()` = `max(bind, tun)` → the cut must be made CONSISTENTLY in the bind and the TUN, otherwise the `msgsPool` of 8 buffers gets a `[:128]` slice → **a panic at start** (the 1.14 bind; on the 1.15 line upstream rebuilt the buffers and there is no `msgsPool`); GRO at batch<128 must be off; all of this is synchronous edits of three layers of the submodule. The continuation of the small-batch idea, now as a config setting — [SPEC 158, part 2](../158-WG_QUEUED_PACKET_BUFFERS/SPEC.md).
 
 **What has to change to bring the question back:** the sleep thresholds become noticeably shorter than `RekeyAfterTime` (aggressive dozing ~30s), and a complaint about first-packet latency appears. Then path A is no longer a RAM optimization but a UX feature, and will REQUIRE: (a) a session age check (younger than 120s → keys-safe wake, otherwise a handshake at once), (b) a timeout fallback for a stale NAT mapping. That is +2 states in the sleep machine — a cost justified only by a measured complaint. See [wg-bindupdate-keys-safe].
 

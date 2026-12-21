@@ -10,7 +10,7 @@
 | Status | C (complete) — h3/h2 work on live Cloudflare WARP (device-verified 2026-07-02, `warp=on` on both); all three lifecycle modes device-verified. **Phase 4 done 2026-08-12** (h2 TLS on the common `common/tls` + `fragment`/`record_fragment`), verified on live WARP through a broken detour leg — see [TEST_PLAN.md](TEST_PLAN.md) §Phase 4. Auto-enabling fragmentation on detour — [SPEC 060](../060-TLS_FRAGMENT_AUTO_ON_DETOUR/SPEC.md) |
 | Branch | `lx-spec021-masque` |
 | Type tag | `masque` (`C.TypeMASQUE`) |
-| Build tag | `with_quic` + `with_gvisor` (userspace stack) |
+| Build tag | `with_quic` (the userspace stack needs no tag of its own on the 1.15 line) |
 
 An audit pass was done (24 findings): correctness bugs fixed (reconnect, blackhole
 on a broken packet, ICMP snapshot, h2 ceilings), idle-suspend with tunnel self-recovery
@@ -27,7 +27,7 @@ and hand it out to applications through `DialContext`/`ListenPacket`.
 
 The reference is the mihomo implementation (`transport/masque`, `adapter/outbound/masque.go`, branch `Alpha`), which
 in turn is a port of `Diniboy1123/usque` + `connect-ip-go`. We **port the logic**, adapting imports to
-our fork (`sagernet/quic-go/http3`, our `transport/wireguard` gVisor stack), and do NOT pull the foreign WARP-specific
+our fork (`sagernet/quic-go/http3`, our userspace stack — see §Stack), and do NOT pull the foreign WARP-specific
 `connect-ip-go` into go.mod — we copy it into `transport/masque/` as lx-owned code.
 
 This answers a long-standing upstream request — [SagerNet/sing-box#4000](https://github.com/SagerNet/sing-box/issues/4000)
@@ -51,8 +51,8 @@ This answers a long-standing upstream request — [SagerNet/sing-box#4000](https
 4. **WARP registration is outside the core.** The client ACCEPTS ready key material from the config
    (`private_key`/`public_key`/`ip`/`ipv6`). Device registration (ECDSA generation, the WARP API) is done by the
    caller (Dart/LxBox). See §Key material.
-5. **The userspace stack — we reuse our `transport/wireguard.stackDevice`** (gVisor), we do NOT pull
-   `sing-wireguard` as mihomo does. `stackDevice` already gives exactly the needed contract (see §Stack).
+5. **The userspace stack — we reuse an existing stack device of the core** (on the 1.15 line upstream's
+   `transport/device`, on 1.14 `transport/wireguard.stackDevice`), we do NOT pull `sing-wireguard` as mihomo does (see §Stack).
 
 ---
 
@@ -322,8 +322,14 @@ transport/masque/
     capsule.go           address/route capsules; iprange.go; checksum.go; icmp.go; *_test.go
 ```
 
+On the 1.15 line both packages are shared with upstream's own MASQUE (the `masque-client`/`masque-server`
+endpoints): upstream's files are `transport/masque/{client,server,session,pool,template,capsule,icmp}.go` and
+`protocol/masque/{endpoint,client,server}.go`; the files above are ours and sit next to them. `TypeMASQUE` stands next
+to `TypeMASQUEClient`. Added on 1.15: `protocol/masque/device_lx.go` (§Stack) and other `*_lx.go` files of later tasks;
+`transport/masque/client_lx.go` belongs to the `masque-client` endpoint, not to this outbound.
+
 Differences from the original plan: there is NO `client_h3.go` (h3 is in `masque.go`), NO `device.go`
-(we reuse `wireguard.NewDevice(System:false)` directly), NO `const.go` (constants are in profile.go),
+(on the 1.14 line `wireguard.NewDevice(System:false)` is reused directly; on 1.15 — `protocol/masque/device_lx.go`, §Stack), NO `const.go` (constants are in profile.go),
 connectip is a subpackage. h2 is a manual Framer (not http.Transport/h2c).
 
 **We do not touch the factory/registry** — registration goes through `outbound.Register[MASQUEOutboundOptions]`.
@@ -340,24 +346,27 @@ What we actually write:
 
 ---
 
-## Stack (userspace gVisor) — reuse
+## Stack (userspace) — reuse
 
-Our `transport/wireguard/device_stack.go` `stackDevice` (build `with_gvisor`) already gives exactly the needed contract:
-- `newStackDevice(DeviceOptions{Address: prefixes, MTU})` — a gVisor stack with local IPs
-- `Read(bufs, sizes, offset)` — pulls out an outgoing IP packet (application → network) ⇒ we push it into the tunnel
-- `Write(bufs, offset)` — injects an incoming IP packet (network → application)
-- `DialContext` / `ListenPacket` — outward for adapter.Outbound
-- `Inet4Address()` / `Inet6Address()` — local IPs
+The outbound runs on upstream's generic stack device `transport/device` (`device.New` without `System`
+gives the `tun.Go` stack of sing-tun; `masque-client` uses the same device), wrapped in
+`protocol/masque/device_lx.go` (`tunnelDevice`):
+- `newTunnelDevice(wireguard.DeviceOptions{Address: prefixes, MTU})` — the stack with local IPs;
+  `wireguard.DeviceOptions` is only the option struct the outbound already fills
+- `Read(bufs, sizes, offset)` — up to 64 outgoing IP packets (application → network) ⇒ we push them into the tunnel.
+  The stack hands them over through `SetPacketWriter`; the writer blocks while the pump is behind, so the stack
+  is held back instead of dropping
+- `Write(bufs, offset)` — injects incoming IP packets (`WriteInboundBuffers`, network → application)
+- `DialContext` / `ListenPacket` — from `device.Device`, outward for adapter.Outbound
+- `Inet4Address()` / `Inet6Address()` — local IPs (`PortAddresses`)
 
-The WG specifics (`SetDevice`, `Events`, wg `bind`) are NOT needed for MASQUE — we simply do not call them.
-**Reuse decision (choose at implementation):**
-- (A) call `newStackDevice` directly from `protocol/masque` — but it is an internal symbol of the `wireguard` package.
-  Then export the constructor (`NewStackDevice`) or move stackDevice to a common package.
-- (B) do not touch wireguard, make our own thin gVisor stack in `protocol/masque/device.go` (a copy of ~200 lines).
+Why not the WireGuard stack device: on the 1.15 line it sends every packet the stack emits to its WireGuard
+peers and never returns one from `Read`, so it cannot carry a tunnel of its own. `Read` keeps the shape of the
+1.14 WireGuard device, which the pump is written against.
 
-Recommendation: **(A) export `NewStackDevice`** from `transport/wireguard` (minimal diff, a single
-source of the gVisor stack, less duplication). Check that the export does not pull extra WG dependencies into a build
-without WG. Fallback — (B).
+On the 1.14 line the outbound called `transport/wireguard.NewDevice(System:false)` directly: it is exported and
+gives the gVisor `stackDevice` (build `with_gvisor`). The choice the spec left open — export `NewStackDevice`
+or copy a thin stack into `protocol/masque/device.go` — was not needed.
 
 ---
 
@@ -370,7 +379,7 @@ It lives lazily and recovers itself:
 NewOutbound: parse keys/prefixes/profile; quicConfig{EnableDatagrams,InitialPacketSize:1242,KeepAlive}
              idleTimeout (default 0 = off, since lx.31; previously 5m); bring NOTHING up.
 ensureSession(ctx) (under runMu, lazy): if sess==nil →
-  1. device = wireguard.NewDevice(System:false → gVisor stackDevice, prefixes, mtu); device.Start()
+  1. device = newTunnelDevice(prefixes, mtu) (§Stack); device.Start()
   2. connectH3/connectH2 → (closer, ipConn)
   3. s = &session{...}; s.markActivity(now); o.sess = s
   4. go pumpToTunnel(s), go pumpFromTunnel(s), go idleWatcher(s)  (if idleTimeout>0)
@@ -388,7 +397,7 @@ Close: o.closed=true; teardown of the current session
 → `o.sess=nil` → the next `DialContext` rebuilds the tunnel. **Idle-suspend (B1):** after idle
 the tunnel is torn down entirely (netstack + goroutines + keepalive) and brought up again on demand —
 **only with a positive `idle_timeout`**; by default (since lx.31) it is off: a wake-up = a full
-QUIC handshake + CONNECT-IP + a new gVisor stack on the first request after silence, which on routers/desktops
+QUIC handshake + CONNECT-IP + a new userspace stack on the first request after silence, which on routers/desktops
 costs more than ~6 MB RSS and one keepalive per 30 s. The tunnel is held by `keep_alive_period`.
 **Generation guard (C1/C2):** the teardown of a stale session does not touch the new one; `ipConn.Close` unblocks
 the paired pump stuck in a blocking read.
@@ -431,7 +440,7 @@ Three receive links work together; separately the first and the third give perce
 |---|---|---|
 | Batched socket read | `common/lxdatagram/batch*.go`, `BatchReads` in `connectH3Once` | One `recvmmsg` fills up to 32 buffers, `Read` hands them to quic-go one by one. While a stream is going (the previous read returned more than one datagram), a 2 ms pause before the next call — ~25 datagrams accumulate during it. A single packet does not wait. |
 | Batched hand-off to the stack | `pumpFromTunnel`, `connectip.Conn.ReadQueuedPacket` | After the blocking `ReadPacket` the pump collects everything the tunnel has already received (up to 64) and gives it to the stack at once. |
-| Coalescing before TCP | `transport/wireguard/device_stack_coalesce_lx.go`, `CoalescingWriter` | GRO from gVisor merges consecutive segments of one connection into one; TCP processes and acknowledges one chunk instead of ten. |
+| Coalescing before TCP | `transport/wireguard/device_stack_coalesce_lx.go`, `CoalescingWriter` | GRO from gVisor merges consecutive segments of one connection into one; TCP processes and acknowledges one chunk instead of ten. On the 1.15 line there is no such step: the stack has no GRO entry point, `device_stack_coalesce_stub_lx.go` keeps an empty `CoalescingWriter`, and the pump writes batches to the device directly. |
 
 On the send side the header snapshot of each packet was removed (up to 1280 bytes of allocation and a copy): TTL/Hop Limit
 is decremented in the packet in place, and on the rare "datagram did not fit" branch it is restored before building the
@@ -441,11 +450,11 @@ Boundaries:
 
 - Only a kernel socket on Linux/Android. Under `detour` and on other OSes `BatchReads` returns the conn as is.
 - The ban on fragmentation does not appear: the socket is still owned by the outbound.
-- Coalescing is enabled only for MASQUE: it is a separate writer, `stackDevice.Write` and the WireGuard path
+- Coalescing (the 1.14 line) is enabled only for MASQUE: it is a separate writer, `stackDevice.Write` and the WireGuard path
   stay as in upstream.
 - The h2 path is not affected.
 
-The coalescing flush is repeated for the whole capacity of the bucket: gVisor's `gro.Flush` releases one packet from the bucket
+On the 1.14 line the coalescing flush is repeated for the whole capacity of the bucket: gVisor's `gro.Flush` releases one packet from the bucket
 per call, and without the repeat the data of the second connection of the same bucket would wait for the next batch.
 
 ### Measurement (NanoPi, WARP h3, 12 s download, a prototype with switches in one binary)
@@ -499,9 +508,8 @@ a DER encoding mismatch = a parse error at start. Agree on a test vector with th
 
 ## Compatibility / build
 
-- Only under `with_quic` + `with_gvisor`. Absent from minimal builds (like tuic/hysteria).
-- **LX_TAGS**: `masque` goes into builds that have `with_quic`+`with_gvisor` (desktop/CLI — yes; AAR — check,
-  gVisor is usually included since the WG endpoint requires it). Check against the [[desktop-keeps-clash-api-aar-drops]] tag logic.
+- Only under `with_quic` (on the 1.15 line there is no `with_gvisor`). Absent from minimal builds (like tuic/hysteria).
+- **LX_TAGS**: `masque` goes into builds that have `with_quic` (desktop/CLI and the AAR). Check against the [[desktop-keeps-clash-api-aar-drops]] tag logic.
 - go.mod: **no new external dependencies** (connect-ip-go is copied in). If h2 requires an http fork, that is the
   only possible new dependency, to be decided separately (see §Risks).
 
@@ -570,6 +578,7 @@ Record the RESULTS in `SPECS/TASKS/021-.../TEST_PLAN.md` §RESULTS with the endp
    NOT an extended CONNECT with `:protocol`. See TEST_PLAN §RESULTS.
 2. **Exporting `NewStackDevice` — ✅ NOT needed.** `transport/wireguard.NewDevice(System:false)`
    is already exported and gives a gVisor `stackDevice`. Nothing was exported, the WG tests are untouched.
+   (The 1.14 line; on 1.15 the stack is `transport/device`, see §Stack.)
 3. **DER key format — ✅ REMOVED.** Real WARP keys from a ClashWARP config (base64 DER
    `ParseECPrivateKey`/`ParsePKIXPublicKey`) parse without changes; the Dart format = our format.
 4. **Cloudflare non-RFC quirks may drift** — open. Tied to the behavior of mihomo Alpha
@@ -596,17 +605,19 @@ Files:
   `client_h2.go` (capsule DATAGRAM over a manual HTTP/2 on the `x/net/http2` Framer + hpack).
 - `protocol/masque/outbound.go` — adapter.Outbound: lazy run(), two pumps, DialContext/ListenPacket/Close.
 - `option/masque_lx.go`, `constant/proxy.go` (TypeMASQUE + displayName), `include/quic.go` (+quic_stub.go).
+- On the 1.15 line the same files stand in `transport/masque` and `protocol/masque` next to upstream's MASQUE (§Files).
 
 Deviations from the spec plan:
 - **Exporting `NewStackDevice` was NOT needed.** `transport/wireguard.NewDevice(DeviceOptions{Address,MTU})`
   is already exported and with `System:false` gives a gVisor `stackDevice` with Read/Write (raw IP) + DialContext/
   ListenPacket + Start/Close. `SetDevice` is a no-op for stackDevice, a WG device is not needed. Risk #2 removed.
+  This is the 1.14 line; on 1.15 the stack is `transport/device` in `protocol/masque/device_lx.go` (§Stack).
 - **h2 WITHOUT an http fork.** Risk #1 was removed, but not the way that was planned: Extended CONNECT
   (`:protocol`) cannot be expressed through either stdlib `net/http` or the `x/net/http2` `Transport`, so the
   HTTP/2 connection is driven by hand — the public `Framer` + `hpack` from `x/net/http2`; capsule DATAGRAM
   (type 0) framing on top of `quicvarint`. NO new external dependencies; `golang.org/x/net`
   (icmp/ipv4/ipv6/http2) and `x/exp` are already in go.mod.
-- Without gvisor `NewDevice(System:false)` returns `ErrGVisorNotIncluded` on the first dial (graceful, not a panic).
+- On the 1.14 line, without gvisor `NewDevice(System:false)` returns `ErrGVisorNotIncluded` on the first dial (graceful, not a panic).
 
 Checks: `go build` (with_quic+with_gvisor+with_wireguard and the stub path without quic), `go vet`, `gofmt -l`
 clean. Unit tests are green: the profile matrix, TLS pinning, EC key round-trip, capsule round-trip
@@ -618,6 +629,6 @@ Live WARP confirmed on a device (both transports, h3 and h2) — see the header 
 - mihomo `Alpha`: `transport/masque/{masque.go,client_h2.go,l4proxy.go}`, `adapter/outbound/masque.go`
   (a port of `Diniboy1123/usque` + `connect-ip-go`; studied during reconnaissance).
 - RFC 9484 (CONNECT-IP), RFC 9298 (CONNECT-UDP, for contrast), RFC 9297 (HTTP Datagrams).
-- Our fork: `transport/wireguard/device_stack.go` (stackDevice), `sagernet/quic-go/http3`
+- Our fork: `protocol/masque/device_lx.go` over `transport/device` (on the 1.14 line `transport/wireguard/device_stack.go`), `sagernet/quic-go/http3`
   (OpenRequestStream/SendDatagram/capsule), `include/quic.go`.
 - The upstream request: SagerNet/sing-box#4000.

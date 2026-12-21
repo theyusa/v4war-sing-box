@@ -31,13 +31,13 @@ you need and read its document. Each comment shows the default and the allowed v
         "build_overflow": "wait"                // default: wait. wait | build
       },
       "buffers": {                              // any build
-        "read_datagram_count": 8,               // default: 128. 1–128 datagrams reserved per socket read
-        "send_by_mtu": true                     // default: true. false = 64 KiB stack-read buffers (diagnostics)
+        "send_by_mtu": false,                   // default: false = upstream's algorithm. true = read a single packet into an MTU-sized buffer
+        "receive_copy": "memory"                // default: memory. auto (as upstream) | memory | speed
       },
       "connected_socket": true                  // default: false. Connect the tunnel socket in single-peer mode
     },
     "masque": {
-      "idle_timeout": "5m"                      // default: off. Global idle window for masque nodes without their own key
+      "idle_timeout": "5m"                      // default: off. Global idle window for masque nodes without their own key and, on the 1.15 line, for masque-client
     },
     "trusttunnel": {
       "idle_timeout": "5m"                      // default: 5m. Global idle window for trusttunnel nodes without their own key; only a node's "0" turns it off
@@ -237,9 +237,10 @@ you need and read its document. Each comment shows the default and the allowed v
       "balancer": {                             // only valid with mode: balancer
         "pool": 3,                              // default: 3. 0/omitted → 3; effective = min(pool, #outbounds)
         "pool_tolerance": 0,                    // default: 0 (ms). 0 = keep-live-fill; >0 = top-N-by-delay hysteresis
-        "sticky_hash": ["process", "domain"]    // default: ["process","domain"]. Components:
-                                                //   process | domain | source_ip | dest_ip | dest_port.
-                                                //   DISABLE with the sentinel ["none"] — never a bare []
+        // default: the value below. Components:
+        //   process, domain, base_domain, source_ip, dest_ip, dest_port; A|B = the first non-empty.
+        //   DISABLE with the sentinel ["none"] — never a bare []
+        "sticky_hash": ["process|source_ip", "base_domain|process|dest_ip"]
       }
     }
   ]

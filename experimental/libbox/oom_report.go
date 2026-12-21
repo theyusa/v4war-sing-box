@@ -40,7 +40,7 @@ type oomReportMetadata struct {
 func OOMRecorderOptions(startedService *daemon.StartedService) oomkiller.RecorderOptions {
 	return oomkiller.RecorderOptions{
 		BasePath:    sWorkingPath,
-		Logger:      stdLoggerLx{}, // lx: SPEC 184, was log.StdLogger()
+		Logger:      log.StdLogger(),
 		AcceptDraft: acceptOOMDraft,
 		MetadataCallback: func(status oomkiller.ReportStatus) any {
 			metadata := oomReportMetadata{
@@ -170,10 +170,10 @@ func buildOOMConnection(connection *trafficcontrol.TrackerMetadata) oomConnectio
 	}
 	var process string
 	if processInfo := metadata.ProcessInfo; processInfo != nil {
-		if processInfo.ProcessPath != "" {
-			process = processInfo.ProcessPath
-		} else if len(processInfo.AndroidPackageNames) > 0 {
-			process = processInfo.AndroidPackageNames[0]
+		if len(processInfo.ProcessPaths) > 0 {
+			process = processInfo.ProcessPaths[0]
+		} else if len(processInfo.PackageNames) > 0 {
+			process = processInfo.PackageNames[0]
 		}
 		if process == "" {
 			if processInfo.UserId != -1 {

@@ -1,0 +1,58 @@
+package masque
+
+// lx: SPEC 139 — what a connection test reports about the tunnel a dial goes
+// through: when the current session was opened and on which HTTP version.
+
+import (
+	"io"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	transportHTTP "github.com/sagernet/sing-box/transport/http"
+)
+
+type tunnelOpenLx struct {
+	at    time.Time
+	vhttp string
+}
+
+type tunnelStateLx struct {
+	current atomic.Pointer[tunnelOpenLx]
+}
+
+func (s *tunnelStateLx) opened(vhttp string) {
+	s.current.Store(&tunnelOpenLx{at: time.Now(), vhttp: vhttp})
+}
+
+// tunnelOpenedLx records the opened tunnel and writes the journal line about
+// its HTTP version (lx: SPEC 110), once per session.
+func (c *Client) tunnelOpenedLx(stream io.ReadWriteCloser) {
+	vhttp, fallbacks := c.httpClient.TunnelVersionLx(stream)
+	c.lxTunnel.opened(vhttp)
+	c.logger.Info(tunnelLineLx(vhttp, fallbacks))
+}
+
+// tunnelLineLx is "tunnel established over h2 (h3 failed: <error>)", without
+// the brackets when no higher version was tried.
+func tunnelLineLx(vhttp string, fallbacks []transportHTTP.TunnelFallbackLx) string {
+	line := "tunnel established over " + vhttp
+	if len(fallbacks) == 0 {
+		return line
+	}
+	reasons := make([]string, 0, len(fallbacks))
+	for _, fallback := range fallbacks {
+		reasons = append(reasons, fallback.Version+" failed: "+fallback.Err.Error())
+	}
+	return line + " (" + strings.Join(reasons, "; ") + ")"
+}
+
+// TunnelInfoLx reports the age of the last opened session and the HTTP version
+// carrying it: "h3", "h2" or "h1". ok is false before the first session.
+func (c *Client) TunnelInfoLx() (age time.Duration, vhttp string, ok bool) {
+	open := c.lxTunnel.current.Load()
+	if open == nil {
+		return 0, "", false
+	}
+	return time.Since(open.at), open.vhttp, true
+}

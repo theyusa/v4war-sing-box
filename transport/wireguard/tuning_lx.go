@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/sagernet/sing-box/option"
-	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/wireguard-go/conn"
 	"github.com/sagernet/wireguard-go/device"
@@ -16,21 +15,6 @@ import (
 
 func (e *Endpoint) lxTuning() option.LXWGResolved {
 	return service.PtrFromContext[option.LXResolved](e.options.Context).WGOrZero()
-}
-
-// tuneStandardBind applies lx.wg.buffers.read_datagram_count to the
-// endpoint's own socket. An endpoint behind a detour is not affected: it
-// reads one datagram at a time from a connection its outbound keeps.
-func (e *Endpoint) tuneStandardBind(bind *conn.StdNetBind) error {
-	count := e.lxTuning().ReadDatagramCount
-	if count == 0 || count == conn.IdealBatchSize {
-		return nil
-	}
-	err := bind.SetReadDatagramCount(count)
-	if err != nil {
-		return E.Cause(err, "apply lx.wg.buffers.read_datagram_count")
-	}
-	return nil
 }
 
 // connectStandardBind applies lx.wg.connected_socket. It is called only for
@@ -47,11 +31,19 @@ func (e *Endpoint) connectStandardBind(bind *conn.StdNetBind) {
 	}
 }
 
-// tuneDevice applies lx.wg.buffers.send_by_mtu: false puts the TUN read loop
-// back on full-size buffers, to rule the sized ones out when a problem is
-// being narrowed down.
+// tuneDevice applies lx.wg.buffers.send_by_mtu and receive_copy (1.15 line,
+// SPEC 158): send_by_mtu reads a one-packet stack straight into a buffer of
+// the packet's own, receive_copy decides whether a received message leaves
+// the read slab for a small buffer.
 func (e *Endpoint) tuneDevice(wgDevice *device.Device) {
-	if e.lxTuning().SendFullSize {
-		wgDevice.DisablePacketSizedTunReads()
+	tuning := e.lxTuning()
+	wgDevice.SetTunReadsByMTU(tuning.SendByMTU)
+	switch tuning.ReceiveCopy {
+	case option.LXWGReceiveCopyAuto:
+		wgDevice.SetReceiveCopy(device.ReceiveCopyAuto)
+	case option.LXWGReceiveCopySpeed:
+		wgDevice.SetReceiveCopy(device.ReceiveCopySpeed)
+	default:
+		wgDevice.SetReceiveCopy(device.ReceiveCopyMemory)
 	}
 }

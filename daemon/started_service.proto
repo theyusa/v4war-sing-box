@@ -35,6 +35,7 @@ service StartedService {
   rpc StartTailscalePing(TailscalePingRequest) returns (stream TailscalePingResponse) {}
   rpc SetTailscaleExitNode(SetTailscaleExitNodeRequest) returns (google.protobuf.Empty) {}
   rpc TailscaleLogout(TailscaleLogoutRequest) returns (google.protobuf.Empty) {}
+  rpc TailscaleReauthenticate(TailscaleReauthenticateRequest) returns (google.protobuf.Empty) {}
   rpc GetTailscaleCertificate(TailscaleCertificateRequest) returns (TailscaleCertificate) {}
   rpc StartTailscaleSSHSession(stream TailscaleSSHClientMessage) returns (stream TailscaleSSHServerMessage) {}
   rpc SubscribeTaildropInbox(SubscribeTaildropInboxRequest) returns (stream TaildropInbox) {}
@@ -46,11 +47,14 @@ service StartedService {
   rpc ProvideUSBDevices(stream USBProviderMessage) returns (stream USBServerMessage) {}
   rpc SubscribeUSBIPServerStatus(google.protobuf.Empty) returns (stream USBIPServerStatusUpdate) {}
   rpc SubscribeOpenConnectStatus(google.protobuf.Empty) returns (stream OpenConnectStatusUpdate) {}
-  rpc SubmitOpenConnectAuthResponse(OpenConnectAuthResponseSubmission) returns (google.protobuf.Empty) {}
-  rpc CancelOpenConnectAuthChallenge(OpenConnectAuthChallengeCancel) returns (google.protobuf.Empty) {}
+  rpc SubmitOpenConnectAuthResponse(VPNAuthResponseSubmission) returns (google.protobuf.Empty) {}
+  rpc CancelOpenConnectAuthChallenge(VPNAuthChallengeCancel) returns (google.protobuf.Empty) {}
   rpc SubscribeOpenVPNStatus(google.protobuf.Empty) returns (stream OpenVPNStatusUpdate) {}
   rpc SubmitOpenVPNChallengeResponse(OpenVPNChallengeSubmission) returns (google.protobuf.Empty) {}
-  rpc CancelOpenVPNChallenge(OpenVPNChallengeCancel) returns (google.protobuf.Empty) {}
+  rpc CancelOpenVPNChallenge(VPNAuthChallengeCancel) returns (google.protobuf.Empty) {}
+  rpc SubscribeVPNStatus(google.protobuf.Empty) returns (stream VPNStatusUpdate) {}
+  rpc SubmitVPNAuthResponse(VPNAuthResponseSubmission) returns (google.protobuf.Empty) {}
+  rpc CancelVPNAuthChallenge(VPNAuthChallengeCancel) returns (google.protobuf.Empty) {}
   rpc SubscribeNotifications(google.protobuf.Empty) returns (stream NotificationEvent) {}
 
   // lx:begin lx_command
@@ -127,9 +131,18 @@ enum LogLevel {
 message Log {
   repeated Message messages = 1;
   bool reset = 2;
+  optional LogLevel defaultLevel = 3;
   message Message {
     LogLevel level = 1;
     string message = 2;
+    // lx:begin platform-log-entry — SPEC 192: message is the text alone,
+    // without the colors and the prefixes upstream glues to it
+    int64 timeUnixMilli = 100;            // when the line was logged; 0 — a core without these fields, message is the glued string
+    string tag = 101;                     // the part of the core that logged it, may be empty
+    uint32 connectionID = 102;            // 0 — the line belongs to no connection
+    int64 connectionStartUnixMilli = 103; // when that connection began, 0 without one
+    int64 sinceStartMilli = 104;          // from the start of the core to the line; 0 — the line did not come through the log of the core
+    // lx:end platform-log-entry
   }
 }
 
@@ -269,12 +282,17 @@ message ClashModeStatus {
 
 message SubscribeConnectionsRequest {
   int64 interval = 1;
+  bool includeRefused = 100; // lx: SPEC 189 — also send what reject rules ended
 }
 
 enum ConnectionEventType {
   CONNECTION_EVENT_NEW = 0;
   CONNECTION_EVENT_UPDATE = 1;
   CONNECTION_EVENT_CLOSED = 2;
+  // lx:begin SPEC 189 — only for a client that set includeRefused
+  CONNECTION_EVENT_REFUSED = 100; // a refusal, new or updated: the connection replaces the one with this id
+  CONNECTION_EVENT_REFUSED_REMOVED = 101; // the core has replaced this refusal with a newer one
+  // lx:end SPEC 189
 }
 
 message ConnectionEvent {
@@ -289,6 +307,7 @@ message ConnectionEvent {
 message ConnectionEvents {
   repeated ConnectionEvent events = 1;
   bool reset = 2;
+  bool refusedIncluded = 100; // lx: SPEC 189 — set with reset by a core that honours includeRefused
 }
 
 message Connection {
@@ -317,6 +336,7 @@ message Connection {
   // lx: SPEC 017 — transport detour tail of the final outbound (Chain omits it by
   // design). Order: final outbound → outward. Empty for outbounds without a detour.
   repeated string detourList = 23;
+  ConnectionRefusal refused = 100; // lx: SPEC 189 — set if a reject rule ended it
 }
 
 message ProcessInfo {
@@ -492,6 +512,10 @@ message SetTailscaleExitNodeRequest {
 }
 
 message TailscaleLogoutRequest {
+  string endpointTag = 1;
+}
+
+message TailscaleReauthenticateRequest {
   string endpointTag = 1;
 }
 
@@ -765,6 +789,7 @@ message USBIPServerStatusUpdate {
 message USBIPServerStatus {
   string serverTag = 1;
   repeated USBSharedDevice devices = 2;
+  bool readOnly = 3;
 }
 
 message USBSharedDevice {
@@ -819,27 +844,9 @@ message OpenConnectAuthChallenge {
   string message = 3;
   string error = 4;
   oneof challenge {
-    OpenConnectAuthForm form = 5;
+    VPNAuthForm form = 5;
     OpenConnectBrowserRequest browser = 6;
   }
-}
-
-message OpenConnectAuthForm {
-  repeated OpenConnectAuthFormField fields = 1;
-}
-
-message OpenConnectAuthFormField {
-  string submissionKey = 1;
-  string name = 2;
-  string label = 3;
-  string kind = 4;
-  string value = 5;
-  repeated OpenConnectAuthFormChoice options = 6;
-}
-
-message OpenConnectAuthFormChoice {
-  string value = 1;
-  string label = 2;
 }
 
 message OpenConnectBrowserRequest {
@@ -850,40 +857,6 @@ message OpenConnectBrowserRequest {
   repeated string callbackURLPrefixes = 5;
   repeated string earlyCookieNames = 6;
   string cacheID = 7;
-}
-
-message OpenConnectBrowserCookie {
-  string name = 1;
-  string value = 2;
-}
-
-message OpenConnectBrowserHeader {
-  string name = 1;
-  repeated string values = 2;
-}
-
-message OpenConnectAuthFormResponse {
-  map<string, string> values = 1;
-}
-
-message OpenConnectBrowserResult {
-  string finalURL = 1;
-  repeated OpenConnectBrowserCookie cookies = 2;
-  repeated OpenConnectBrowserHeader headers = 3;
-}
-
-message OpenConnectAuthResponseSubmission {
-  string endpointTag = 1;
-  string challengeID = 2;
-  oneof response {
-    OpenConnectAuthFormResponse form = 3;
-    OpenConnectBrowserResult browser = 4;
-  }
-}
-
-message OpenConnectAuthChallengeCancel {
-  string endpointTag = 1;
-  string challengeID = 2;
 }
 
 message OpenVPNStatusUpdate {
@@ -931,7 +904,125 @@ message OpenVPNChallengeSubmission {
   string secret = 5;
 }
 
-message OpenVPNChallengeCancel {
+message VPNStatusUpdate {
+  repeated VPNEndpointStatus endpoints = 1;
+}
+
+message VPNEndpointStatus {
+  string endpointTag = 1;
+  string endpointType = 2;
+  string protocolName = 3;
+  string state = 4;
+  string stateText = 5;
+  string error = 6;
+  string lastError = 7;
+  VPNTunnelInfo tunnelInfo = 8;
+  VPNAuthChallenge authChallenge = 9;
+}
+
+message VPNTunnelInfo {
+  string server = 1;
+  string transport = 2;
+  string network = 3;
+  string flavor = 4;
+  string cipher = 5;
+  string authMethod = 6;
+  string localAddress = 7;
+  string remoteAddress = 8;
+  repeated string ipv4 = 9;
+  repeated string ipv6 = 10;
+  repeated string dns = 11;
+  uint32 mtu = 12;
+  int64 connectedSince = 13;
+}
+
+message VPNAuthChallenge {
+  string id = 1;
+  string banner = 2;
+  string message = 3;
+  string error = 4;
+  oneof challenge {
+    VPNAuthForm form = 5;
+    VPNBrowserRequest browser = 6;
+    string openURL = 7;
+  }
+  int64 deadline = 8;
+  string username = 9;
+}
+
+message VPNAuthForm {
+  repeated VPNAuthFormField fields = 1;
+}
+
+message VPNAuthFormField {
+  string submissionKey = 1;
+  string name = 2;
+  string label = 3;
+  string kind = 4;
+  string value = 5;
+  repeated VPNAuthFormChoice options = 6;
+}
+
+message VPNAuthFormChoice {
+  string value = 1;
+  string label = 2;
+}
+
+message VPNBrowserRequest {
+  string url = 1;
+  string storageID = 2;
+  oneof mode {
+    VPNBrowserCallback callback = 3;
+    VPNBrowserCookies cookies = 4;
+    VPNBrowserHeaders headers = 5;
+  }
+}
+
+message VPNBrowserCallback {
+  repeated string prefixes = 1;
+}
+
+message VPNBrowserCookies {
+  string finalURL = 1;
+  repeated string names = 2;
+  repeated string earlyNames = 3;
+}
+
+message VPNBrowserHeaders {
+  repeated string required = 1;
+  repeated string alternatives = 2;
+}
+
+message VPNBrowserCookie {
+  string name = 1;
+  string value = 2;
+}
+
+message VPNBrowserHeader {
+  string name = 1;
+  repeated string values = 2;
+}
+
+message VPNAuthFormResponse {
+  map<string, string> values = 1;
+}
+
+message VPNBrowserResult {
+  string finalURL = 1;
+  repeated VPNBrowserCookie cookies = 2;
+  repeated VPNBrowserHeader headers = 3;
+}
+
+message VPNAuthResponseSubmission {
+  string endpointTag = 1;
+  string challengeID = 2;
+  oneof response {
+    VPNAuthFormResponse form = 3;
+    VPNBrowserResult browser = 4;
+  }
+}
+
+message VPNAuthChallengeCancel {
   string endpointTag = 1;
   string challengeID = 2;
 }
@@ -1403,6 +1494,17 @@ message ImpairStatus {
   // {"tag", "link_params", "counters", "sublinks", "schedule"}, see
   // docs-lx/lx-impair.md.
   string json = 1;
+}
+
+// SPEC 189 — what a reject rule did to a connection or a DNS query; identical
+// refusals are merged into one entry.
+message ConnectionRefusal {
+  uint32 ruleIndex = 1; // position in route.rules, for network "dns" in dns.rules
+  string method = 2; // reject: an answer of refusal; drop: silence
+  int64 count = 3;
+  int64 firstAt = 4; // unix milliseconds
+  int64 lastAt = 5;
+  uint32 queryType = 6; // network "dns" only: the RR type
 }
 
 // lx:end lx_command

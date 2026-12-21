@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/tlsfragment"
-	"github.com/sagernet/sing-box/common/tlsspoof"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
@@ -25,23 +23,18 @@ import (
 	"github.com/sagernet/sing/service/filemanager"
 
 	utls "github.com/metacubex/utls"
-	"golang.org/x/net/http2"
 )
 
 type UTLSClientConfig struct {
-	ctx                   context.Context
-	config                *utls.Config
-	serverName            string
-	disableSNI            bool
-	verifyServerName      bool
-	handshakeTimeout      time.Duration
-	id                    utls.ClientHelloID
-	fragment              bool
-	fragmentFallbackDelay time.Duration
-	recordFragment        bool
-	fragmentChosen        bool // lx: SPEC 060 — fragment or record_fragment set in the config, an explicit false included
-	spoof                 string
-	spoofMethod           tlsspoof.Method
+	ctx              context.Context
+	config           *utls.Config
+	serverName       string
+	disableSNI       bool
+	verifyServerName bool
+	handshakeTimeout time.Duration
+	id               utls.ClientHelloID
+	clientHello      clientHelloOptions
+	fragmentChosen   bool // lx: SPEC 060 — fragment or record_fragment set in the config, an explicit false included
 }
 
 func (c *UTLSClientConfig) ServerName() string {
@@ -67,7 +60,7 @@ func (c *UTLSClientConfig) NextProtos() []string {
 }
 
 func (c *UTLSClientConfig) SetNextProtos(nextProto []string) {
-	if len(nextProto) == 1 && nextProto[0] == http2.NextProtoTLS {
+	if len(nextProto) == 1 && nextProto[0] == "h2" {
 		nextProto = append(nextProto, "http/1.1")
 	}
 	c.config.NextProtos = nextProto
@@ -85,20 +78,8 @@ func (c *UTLSClientConfig) STDConfig() (*STDConfig, error) {
 	return nil, E.New("unsupported usage for uTLS")
 }
 
-// wrapClientConn puts the ClientHello wrappers the config asked for around the
-// raw connection: `fragment` / `record_fragment` (tlsfragment) and `spoof`. It is
-// the one place both uTLS-based clients take them from — Client() here and the
-// REALITY client, which builds its UConn by hand and, before SPEC 088, did so on
-// the bare conn, silently ignoring both fragment flags. lx: SPEC 088.
-func (c *UTLSClientConfig) wrapClientConn(conn net.Conn) (net.Conn, error) {
-	if (c.fragment || c.recordFragment) && !sniffGuardShapedLx(conn) { // lx: SPEC 060 — lx.sniff_guard shaped this handshake itself
-		conn = tf.NewConn(conn, c.ctx, c.fragment, c.recordFragment, c.fragmentFallbackDelay)
-	}
-	return applyTLSSpoof(conn, c.spoof, c.spoofMethod)
-}
-
 func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
-	conn, err := c.wrapClientConn(conn)
+	conn, err := c.clientHello.wrapConnLx(c.ctx, conn) // lx: SPEC 060/165 — the guard and lx.detour shape the ClientHello
 	if err != nil {
 		return nil, err
 	}
@@ -110,23 +91,10 @@ func (c *UTLSClientConfig) SetSessionIDGenerator(generator func(clientHello []by
 }
 
 func (c *UTLSClientConfig) Clone() Config {
-	cloned := &UTLSClientConfig{
-		ctx:                   c.ctx,
-		config:                c.config.Clone(),
-		serverName:            c.serverName,
-		disableSNI:            c.disableSNI,
-		verifyServerName:      c.verifyServerName,
-		handshakeTimeout:      c.handshakeTimeout,
-		id:                    c.id,
-		fragment:              c.fragment,
-		fragmentFallbackDelay: c.fragmentFallbackDelay,
-		recordFragment:        c.recordFragment,
-		fragmentChosen:        c.fragmentChosen, // lx: SPEC 060
-		spoof:                 c.spoof,
-		spoofMethod:           c.spoofMethod,
-	}
-	cloned.SetServerName(cloned.serverName)
-	return cloned
+	cloned := *c
+	cloned.config = c.config.Clone()
+	cloned.SetServerName(c.serverName)
+	return &cloned
 }
 
 func (c *UTLSClientConfig) ECHConfigList() []byte {
@@ -241,13 +209,13 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 			return nil, E.New("disable_sni is unsupported in reality")
 		}
 	}
-	if len(options.CertificatePublicKeySHA256) > 0 {
+	if len(options.CertificateSHA256) > 0 || len(options.CertificatePublicKeySHA256) > 0 {
 		if len(options.Certificate) > 0 || options.CertificatePath != "" {
-			return nil, E.New("certificate_public_key_sha256 is conflict with certificate or certificate_path")
+			return nil, E.New("certificate_sha256 or certificate_public_key_sha256 is conflict with certificate or certificate_path")
 		}
 		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
-			return VerifyPublicKeySHA256(options.CertificatePublicKeySHA256, rawCerts)
+			return VerifyPinnedCertificate(options.CertificateSHA256, options.CertificatePublicKeySHA256, rawCerts)
 		}
 	}
 	if len(options.ALPN) > 0 {
@@ -331,7 +299,7 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 	} else {
 		handshakeTimeout = C.TCPTimeout
 	}
-	spoof, spoofMethod, err := parseTLSSpoofOptions(serverName, options)
+	clientHello, err := parseClientHelloOptions(serverName, options)
 	if err != nil {
 		return nil, err
 	}
@@ -340,19 +308,15 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 		return nil, err
 	}
 	var config Config = &UTLSClientConfig{
-		ctx:                   ctx,
-		config:                &tlsConfig,
-		serverName:            serverName,
-		disableSNI:            options.DisableSNI,
-		verifyServerName:      options.DisableSNI && !options.Insecure,
-		handshakeTimeout:      handshakeTimeout,
-		id:                    id,
-		fragment:              options.Fragment,
-		fragmentFallbackDelay: time.Duration(options.FragmentFallbackDelay),
-		recordFragment:        options.RecordFragmentEnabled(), // lx: SPEC 156
-		spoof:                 spoof,
-		spoofMethod:           spoofMethod,
-		fragmentChosen:        options.Fragment || options.RecordFragment != nil, // lx: SPEC 060
+		ctx:              ctx,
+		config:           &tlsConfig,
+		serverName:       serverName,
+		disableSNI:       options.DisableSNI,
+		verifyServerName: options.DisableSNI && !options.Insecure,
+		handshakeTimeout: handshakeTimeout,
+		id:               id,
+		clientHello:      clientHello,
+		fragmentChosen:   options.FragmentChosenLx(), // lx: SPEC 060
 	}
 	config.SetServerName(serverName)
 	if options.ECH != nil && options.ECH.Enabled {

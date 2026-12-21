@@ -16,6 +16,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/service/oomkiller"
 	"github.com/sagernet/sing-box/transport/wireguard"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common"
@@ -31,6 +32,7 @@ var (
 	_ adapter.OutboundWithPreferredRoutes = (*Endpoint)(nil)
 	_ adapter.InterfaceUpdateListener     = (*Endpoint)(nil)
 	_ adapter.OutboundWithMultiplex       = (*Endpoint)(nil)
+	_ adapter.OnDemandEndpoint            = (*Endpoint)(nil)
 	_ dialer.PacketDialerWithDestination  = (*Endpoint)(nil)
 	_ adapter.IdleSuspendable             = (*Endpoint)(nil) // lx: SPEC 020 idle-suspend
 )
@@ -46,11 +48,14 @@ type Endpoint struct {
 	dnsRouter      adapter.DNSRouter
 	logger         logger.ContextLogger
 	localAddresses []netip.Prefix
+	system         bool
+	network        adapter.NetworkManager
 	endpoint       *wireguard.Endpoint
 	// lx: SPEC 029 — the outbound dialer, retained so Start can force its detour
 	// to resolve after the dependency topo-sort has started the detour provider
 	// (see the StartStateStart case in Start).
 	outboundDialer N.Dialer
+	onDemand       bool
 	bindAccess     sync.Mutex
 	started        atomic.Bool
 	// lx:begin idle-suspend
@@ -63,7 +68,9 @@ type Endpoint struct {
 	// dial's wake.
 	lastActivity atomic.Int64
 	idleAsleep   atomic.Bool
-	resumeMu     sync.Mutex
+	// lx: SPEC 020 — asleep because upstream's on_demand asked (endpoint_ondemand_lx.go)
+	onDemandAsleep atomic.Bool
+	resumeMu       sync.Mutex
 	// listenMode marks an endpoint with listen_port (inbound peers may connect at
 	// any time). It has no dial path to wake it, so idle-suspend must skip it —
 	// suspending would silently drop remote peers with no recovery.
@@ -124,6 +131,8 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 		logger:         logger,
 		localAddresses: options.Address,
 		listenMode:     options.ListenPort != 0, // lx: SPEC 020 — no dial path, never idle-suspend
+		system:         options.System,
+		onDemand:       options.OnDemand,
 	}
 	if options.Detour != "" && options.ListenPort != 0 {
 		return nil, E.New("`listen_port` is conflict with `detour`")
@@ -148,6 +157,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 	}
 	ep.initLazyBuild(ctx, options) // lx: SPEC 097 — lazy build + build budget
 	networkManager := service.FromContext[adapter.NetworkManager](ctx)
+	ep.network = networkManager
 	wgEndpoint, err := wireguard.NewEndpoint(wireguard.EndpointOptions{
 		Context:         ctx,
 		Logger:          logger,
@@ -163,7 +173,6 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 			Logger:           logger,
 			InterfaceFinder:  networkManager.InterfaceFinder(),
 			InterfaceMonitor: networkManager.InterfaceMonitor(),
-			ExcludeInterface: options.Name,
 			IsExempt: func() bool {
 				return networkManager.AutoRedirectOutputMark() != 0
 			},
@@ -209,6 +218,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 		return nil, err
 	}
 	ep.endpoint = wgEndpoint
+	wgEndpoint.SetWakeHookLx(ep.wakeByTrafficLx) // lx: SPEC 020 — upstream's wake goes through the sleep state
 	return ep, nil
 }
 
@@ -247,6 +257,14 @@ func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	// branch so a never-built endpoint is closed as well.
 	if stage == adapter.StartStateInitialize {
 		scope.Add(w.Close)
+		// lx: the device recipe (and, without lazy build, the device itself) —
+		// before the lazy branch: a lazy endpoint needs the recipe for its first
+		// build. endpoint.Close is not registered here: w.Close, registered
+		// above, runs it together with the SPEC 020/030/097/106 bookkeeping.
+		err := w.endpoint.Initialize(oomkiller.MemoryPressure(w.ctx))
+		if err != nil {
+			return err
+		}
 	}
 	// lx:begin lazy-build
 	if w.lazy {
@@ -350,7 +368,7 @@ func (w *Endpoint) SuspendIfIdle(reachable bool, threshold time.Duration, reacha
 	// so the dial clock alone would suspend an endpoint mid-transfer and blackhole
 	// the connection. Two live-traffic gates, both off the hot path (suspend
 	// candidates only):
-	// 1. Established TCP flows in the device's gVisor stack — precise and immune
+	// 1. Open TCP flows dialed through the device's stack — precise and immune
 	//    to WireGuard keepalive/rekey noise. No activity stamp: the moment the
 	//    last flow closes, the endpoint is idle again.
 	if w.endpoint.ActiveTCPFlows() > 0 {
@@ -551,6 +569,14 @@ func (w *Endpoint) InterfaceUpdated(ctx context.Context) {
 	go w.updateBind(ctx)
 }
 
+func (w *Endpoint) OnDemand() bool {
+	return w.onDemand
+}
+
+func (w *Endpoint) SetKeepIdleConnections(keep bool) {
+	w.setOnDemandKeepLx(keep) // lx: SPEC 020 — through the endpoint's sleep state, not past it
+}
+
 func (w *Endpoint) updateBind(ctx context.Context) {
 	w.bindAccess.Lock()
 	defer w.bindAccess.Unlock()
@@ -575,6 +601,10 @@ func (w *Endpoint) PortMTU() uint32 {
 	return w.endpoint.PortMTU()
 }
 
+func (w *Endpoint) UpstreamPort() any {
+	return w.endpoint
+}
+
 func (w *Endpoint) AttachReturn(returnPath tun.Return) error {
 	return w.endpoint.AttachReturn(returnPath)
 }
@@ -586,7 +616,10 @@ func (w *Endpoint) DetachReturn(returnPath tun.Return) error {
 func (w *Endpoint) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
 	for _, localPrefix := range w.localAddresses {
 		if destination.Addr() == localPrefix.Addr() {
-			return tun.FlowVerdict{Action: tun.ActionAccept}
+			if w.system {
+				return tun.FlowVerdict{Action: tun.ActionAccept}
+			}
+			return adapter.JudgeHostFlow(w.ctx, w.network, w.logger, network, source, destination)
 		}
 	}
 	return adapter.JudgeFlow(w.router, adapter.InboundContext{Inbound: w.Tag(), InboundType: w.Type()}, network, source, destination, firstPacket)

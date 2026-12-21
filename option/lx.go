@@ -29,6 +29,9 @@ type LXOptions struct {
 	// any value fails the load.
 	MovedMTUAlign *LXMovedMTUAlign     `json:"mtu_align,omitempty"`
 	SniffGuard    *LXSniffGuardOptions `json:"sniff_guard,omitempty"` // lx: SPEC 060
+	// FastFail is lx.fast_fail (lx: SPEC 187): refuse in the early pass a flow
+	// the outbound cannot carry by its settings.
+	FastFail *LXFastFail `json:"fast_fail,omitempty"`
 	// ImpairProfiles are named link templates of the impair test outbound
 	// (lx: SPEC 164), shared by every impair of the config; checked by the
 	// outbounds that use them.
@@ -185,10 +188,24 @@ type LXWGBuffersOptions struct {
 	// ReadDatagramCount is the number of datagrams reserved per socket read,
 	// 1–128; absent = 128, as upstream.
 	ReadDatagramCount *int `json:"read_datagram_count,omitempty"`
-	// SendByMTU sizes the buffers read from the stack by the tunnel MTU
-	// instead of 64 KiB; absent = true. false is a diagnostic switch.
+	// SendByMTU makes a one-packet stack read straight into a buffer of the
+	// packet's own, sized for the MTU and the AWG layout. Absent = false:
+	// upstream's read into the shared slab and its copy into a small buffer
+	// (1.15 line, owner decision 2026-11-26; to be measured, then a default).
 	SendByMTU *bool `json:"send_by_mtu,omitempty"`
+	// ReceiveCopy is whether a received transport message is copied out of
+	// the read slab into a small buffer before it is queued: "auto" as
+	// upstream (darwin/ios), "memory" on every platform, "speed" never.
+	// Absent = "memory" (1.15 line, owner decision 2026-11-26).
+	ReceiveCopy string `json:"receive_copy,omitempty"`
 }
+
+// lx.wg.buffers.receive_copy values.
+const (
+	LXWGReceiveCopyAuto   = "auto"
+	LXWGReceiveCopyMemory = "memory"
+	LXWGReceiveCopySpeed  = "speed"
+)
 
 // lxWGReadDatagramCountMax is the upstream batch size and the default.
 const lxWGReadDatagramCountMax = 128
@@ -197,7 +214,9 @@ const lxWGReadDatagramCountMax = 128
 type LXMASQUEOptions struct {
 	// IdleTimeout is the global default idle window for every masque outbound
 	// without its own idle_timeout. A node's own key wins, including an
-	// explicit "0" there, which keeps that node's tunnel up.
+	// explicit "0" there, which keeps that node's tunnel up. It is also the
+	// idle window of every masque-client endpoint, which has no key of its own
+	// (SPEC 110).
 	IdleTimeout badoption.Duration `json:"idle_timeout,omitempty"`
 }
 
@@ -291,6 +310,7 @@ type LXResolved struct {
 	// filters of this box; set by the box pre-pass.
 	DetourLogged *sync.Map
 	SniffGuard   LXSniffGuardResolved // lx: SPEC 060
+	FastFail     LXFastFailResolved   // lx: SPEC 187
 	// ImpairProfiles is lx.impair_profiles as written (lx: SPEC 164).
 	ImpairProfiles map[string]ImpairProfile
 }
@@ -311,9 +331,11 @@ type LXWGResolved struct {
 	BuildOverflow   LXBuildOverflow
 	// ReadDatagramCount is 128 when lx.wg.buffers.read_datagram_count is absent.
 	ReadDatagramCount int
-	// SendFullSize is lx.wg.buffers.send_by_mtu set to false. It is the
-	// inverse of the key so that the zero value is the default behaviour.
-	SendFullSize    bool
+	// SendByMTU is lx.wg.buffers.send_by_mtu; false (default) is upstream's path.
+	SendByMTU bool
+	// ReceiveCopy is lx.wg.buffers.receive_copy; "" (absent) means
+	// LXWGReceiveCopyMemory, so the zero value is the default behaviour.
+	ReceiveCopy     string
 	ConnectedSocket bool
 }
 
@@ -410,6 +432,19 @@ func ResolveLX(options *Options) (*LXResolved, error) {
 	lx.SniffGuard = lx.SniffGuard.canonical()
 	// lx:end SPEC 060
 	resolved.ImpairProfiles = lx.ImpairProfiles // lx: SPEC 164
+	// lx:begin SPEC 187
+	fastFail, fastFailBlock, fastFailRules, err := resolveLXFastFail(lx.FastFail, options.Route)
+	if err != nil {
+		return nil, err
+	}
+	resolved.FastFail = fastFail
+	lx.FastFail = fastFailBlock
+	if fastFailRules != nil {
+		route := *options.Route
+		route.Rules = fastFailRules
+		options.Route = &route
+	}
+	// lx:end SPEC 187
 
 	if wg != (LXWGOptions{}) {
 		lx.WG = &wg
@@ -423,7 +458,7 @@ func ResolveLX(options *Options) (*LXResolved, error) {
 		lx.TrustTunnel = nil
 	}
 	if lx.WG == nil && lx.MASQUE == nil && lx.TrustTunnel == nil && lx.Detour == nil &&
-		lx.SniffGuard == nil && len(lx.ImpairProfiles) == 0 { // lx: SPEC 060, SPEC 164
+		lx.SniffGuard == nil && len(lx.ImpairProfiles) == 0 && lx.FastFail == nil { // lx: SPEC 060, SPEC 164, SPEC 187
 		options.LX = nil
 	} else {
 		options.LX = &lx
@@ -492,7 +527,15 @@ func resolveLXValues(wg LXWGOptions, masque *LXMASQUEOptions, trustTunnel *LXTru
 			resolved.WG.ReadDatagramCount = *count
 		}
 		if wg.Buffers.SendByMTU != nil {
-			resolved.WG.SendFullSize = !*wg.Buffers.SendByMTU
+			resolved.WG.SendByMTU = *wg.Buffers.SendByMTU
+		}
+		switch wg.Buffers.ReceiveCopy {
+		case "":
+		case LXWGReceiveCopyMemory:
+		case LXWGReceiveCopyAuto, LXWGReceiveCopySpeed:
+			resolved.WG.ReceiveCopy = wg.Buffers.ReceiveCopy
+		default:
+			return nil, E.New("lx.wg.buffers.receive_copy must be auto, memory or speed")
 		}
 	}
 	resolved.WG.ConnectedSocket = wg.ConnectedSocket
@@ -525,8 +568,11 @@ func canonicalLXWG(wg LXWGOptions) LXWGOptions {
 		if buffers.ReadDatagramCount != nil && *buffers.ReadDatagramCount == lxWGReadDatagramCountMax {
 			buffers.ReadDatagramCount = nil
 		}
-		if buffers.SendByMTU != nil && *buffers.SendByMTU {
+		if buffers.SendByMTU != nil && !*buffers.SendByMTU {
 			buffers.SendByMTU = nil
+		}
+		if buffers.ReceiveCopy == LXWGReceiveCopyMemory {
+			buffers.ReceiveCopy = ""
 		}
 		if buffers != (LXWGBuffersOptions{}) {
 			canonical.Buffers = &buffers

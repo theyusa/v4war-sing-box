@@ -7,6 +7,7 @@
 > features with their own logic have a separate document with examples: [lx-urltest](lx-urltest.md),
 > [lx-dns-group](lx-dns-group.md), [lx-chain](lx-chain.md), [lx-block](lx-block.md),
 > [lx-sniff](lx-sniff.md), [lx-energy](lx-energy.md), [lx-observability](lx-observability.md), [lx-impair](lx-impair.md);
+> how a connection goes through the core — two rule passes, sniffing, `lx.fast_fail` — is in [lx-connection-path](lx-connection-path.md);
 > [protocols-transports](protocols-transports.md) — every field, type, default, error text;
 > [xray-protocols-explained](xray-protocols-explained.md), [amneziawg-explained](amneziawg-explained.md) and [masque-explained](masque-explained.md) —
 > how it works, why, how the fork does it and how it differs from vanilla.
@@ -42,10 +43,11 @@
 |---------|-----------|--------------------------|-------------|
 | **XHTTP** transport (Xray-compatible) | `with_xhttp` | `transport.type: "xhttp"` on a VLESS / VMess / Trojan outbound | desktop + mobile |
 | **AmneziaWG 2.0/3.x** (AWG2, AWG3) | `with_awg` | extra fields on a `wireguard` endpoint | desktop + mobile |
-| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic`+`with_gvisor` | `outbounds[].type: "masque"` | desktop + mobile |
+| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` | `outbounds[].type: "masque"` | desktop + mobile |
+| **WARP layer of `masque-client`** (upstream 1.15 endpoint, SPEC 110) | `with_quic` for HTTP/3 | `endpoints[].type: "masque-client"` + `profile`, `private_key`, `public_key` — [§4](#masque-client-endpoint--the-warp-layer-spec-110) | desktop + mobile |
 | **TrustTunnel** outbound and inbound | `with_trusttunnel` (+ `with_quic` for HTTP/3) | `outbounds[].type` / `inbounds[].type: "trusttunnel"`; fields — [protocols-transports.md §6](protocols-transports.md#6-trusttunnel-outbound-and-inbound), the global `lx.trusttunnel.idle_timeout` — [lx-block.md](lx-block.md#lxtrusttunnel--trusttunnel-outbounds) | desktop + mobile |
 | **Idle-suspend** | `with_lx_idle_suspend` | `lx.wg.idle.suspend` (+ `suspend_reachable`, `teardown`) | mobile only (AAR) |
-| **Root `lx` block** | — (always parsed) | `lx.wg`, `lx.masque`, `lx.trusttunnel`, `lx.detour`, `lx.sniff_guard` — the fork's global knobs, [lx-block.md](lx-block.md) | desktop + mobile |
+| **Root `lx` block** | — (always parsed) | `lx.wg`, `lx.masque`, `lx.trusttunnel`, `lx.detour`, `lx.sniff_guard`, `lx.fast_fail` — the fork's global knobs, [lx-block.md](lx-block.md) | desktop + mobile |
 | **DNS server group** | — (always built) | `dns.servers[].type: "group"` | desktop + mobile |
 | **VLESS `encryption`** | — (always built) | `encryption` on a `vless` outbound | desktop + mobile |
 | **`lxd` daemon** | `with_lxd` | not a config key — the `sing-box lxd` subcommand + `<state-dir>/daemon.json`; see [lxd-daemon.md](lxd-daemon.md) | desktop / server (not Win7, not AAR) |
@@ -62,6 +64,10 @@ into the desktop `LX_TAGS`. It suspends idle WireGuard/AmneziaWG endpoints and f
 receive buffers: on a device, 8 suspended endpoints freed 134 MB. The `lx.wg.idle` keys and the
 desktop binary refusing them are in [lx-block.md](lx-block.md#lxwg--wireguard--amneziawg-endpoints); the energy
 model and the recommended mobile configuration are in [lx-energy.md](lx-energy.md).
+
+Upstream's `on_demand` key (1.15) on a WireGuard endpoint combines with `lx.wg`: such an endpoint
+sleeps as soon as nothing in the routing tree references it, the others by the `lx.wg` windows. The
+endpoint state (`asleep`, switched off by hand) is one for both mechanisms.
 
 > ⚠️ All keys/UUIDs below are placeholders. Never commit real private keys / pre-shared keys to a repository.
 
@@ -88,9 +94,9 @@ fields are opt-in; without them the wire is the same as the first-version client
 | Key | Default | What it sets |
 |-----|---------|--------------|
 | `mode` | `auto` | `auto` (`stream-one` on REALITY, `packet-up` otherwise), `packet-up`, `stream-up`, `stream-one` |
-| `host` | SNI or server address | the `Host` header |
+| `host` | `Host` from `headers`, else SNI or server address | the `Host` header |
 | `path` | `""` | the path prefix; the session id and packet number are appended as segments |
-| `headers` | — | extra headers on every request |
+| `headers` | — | extra headers on every request; names are case-insensitive |
 | `x_padding_bytes` | `"100-1000"` | padding length in bytes, `"min-max"` or a number |
 | `no_grpc_header` | `false` | do not send `Content-Type: application/grpc` in `stream-one` and `stream-up` |
 | `session_placement` | `path` | where the session id goes: `path`, `query`, `header`, `cookie` |
@@ -203,7 +209,7 @@ the node is replaced with a live one at once. The `url`, `interval`, `idle_timeo
 | `tolerance` | `50` | in `fastest`: the switch threshold in ms, or `false` to hold the node until it fails; `true` is a startup error; not used outside `fastest` (a startup warning) |
 | `balancer.pool` | `3` | how many nodes the `balancer` pool holds; the `balancer` block is valid only with `mode: balancer` |
 | `balancer.pool_tolerance` | `0` | `0` — a pool of live nodes without comparing delays; `> 0` — the fastest ones, replaced when another wins by more than this many ms |
-| `balancer.sticky_hash` | `["process","domain"]` | what the flow-to-node binding key is built from: `process`, `domain`, `source_ip`, `dest_ip`, `dest_port`; `["none"]` turns it off |
+| `balancer.sticky_hash` | `["process\|source_ip", "base_domain\|process\|dest_ip"]` | what the flow-to-node binding key is built from: `process`, `domain`, `base_domain`, `source_ip`, `dest_ip`, `dest_port`; `\|` joins a chain, the first non-empty one counts; `["none"]` turns it off |
 
 ```jsonc
 {
@@ -259,7 +265,8 @@ packets go over HTTP/3 or HTTP/2, and the core builds its own userspace stack on
 a WireGuard endpoint. Keys are taken ready from the config: the client registers the device with
 WARP. The default SNI is `www.cloudflare.com`, and the server is checked against the pinned
 `public_key`. `vhttp: auto` tries HTTP/3 and moves to HTTP/2 after 3 s without an answer. It needs a
-top-level `dns` block and the `with_quic` and `with_gvisor` tags (both in `LX_TAGS`).
+top-level `dns` block and the `with_quic` tag (in `LX_TAGS`). On the 1.15 line the stack is
+upstream's generic stack device (`transport/device`), with no GRO in front of it.
 
 | Key | Default | What it sets |
 |-----|---------|--------------|
@@ -289,6 +296,78 @@ top-level `dns` block and the `with_quic` and `with_gvisor` tags (both in `LX_TA
 📖 How it works and why, examples behind a relay and typical failures are in
 [masque-explained.md](masque-explained.md); load errors and migration from the old shape are in
 [protocols-transports.md §3](protocols-transports.md#3-masque-outbound-connect-ip--warp).
+
+### `masque-client` endpoint — the WARP layer (SPEC 110)
+
+Upstream 1.15 has its own [`masque-client`](../docs/configuration/endpoint/masque-client.md)
+endpoint; it is available next to the `masque` outbound. The fork adds three keys for WARP:
+
+| Key | When absent | Meaning |
+|---|---|---|
+| `profile` | no profile, upstream behaviour | `cloudflare` fills in the upstream keys WARP needs (table below). Any other value is a load error |
+| `private_key` | — | The WARP registration key, base64 of the DER EC key. The core issues a self-signed client certificate from it at load |
+| `public_key` | — | The WARP server key, base64 of the DER PKIX key: the server is authenticated by it, not by the name in its certificate |
+
+With the profile, `private_key`, `public_key` and upstream's `address` are required: WARP hands out
+the addresses at registration and does not send them. The two keys without the profile are an error.
+
+```jsonc
+{
+  "type": "masque-client", "tag": "warp",   // in endpoints[]
+  "server": "162.159.198.2", "server_port": 443,
+  "profile": "cloudflare",
+  "private_key": "<base64 DER EC private key>",
+  "public_key":  "<base64 DER PKIX public key>",
+  "address": ["172.16.0.2/32", "2606:4700:110:…/128"],
+  "mtu": 1280
+}
+```
+
+Profile `cloudflare` fills in what is not set explicitly; a key written in the config wins:
+
+| Upstream key | Profile value |
+|---|---|
+| `protocol` | `cf-connect-ip` |
+| `capsule_include_context_id` | `false` |
+| `http2_connect_mode` | `plain` |
+| `keep_alive_period` | `30s`; on h3 the actual period is 15 s at most, half of the QUIC idle timeout (30 s unless `idle_timeout` is set) |
+| `headers` | `Host: cloudflareaccess.com`, `Cf-Connect-Proto: cf-connect-ip`, `Pq-Enabled: false` — each one on its own |
+| `tls.enabled` | `true`, always |
+| `tls.server_name` | `www.cloudflare.com` — DPI matches on the endpoint's own name, and the endpoint serves the tunnel under any name |
+| `tls.client_certificate`, `tls.client_key` | from `private_key`; set together with it in the config — an error |
+| `tls.certificate_public_key_sha256` | from `public_key`; set together with it in the config — an error |
+
+The HTTP version and the MTU are upstream's defaults; without the profile the keepalive is upstream's
+10 s. The same node can be
+written with these upstream keys alone, without the profile
+([example](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md#13-warp-the-short-form-and-the-upstream-keys-lx-115)).
+
+Specifics:
+
+- **`version`**: absent — h3 with a fallback to h2; `2` — h2 at once; `disable_version_fallback`
+  turns the fallback off. `1` with the profile is a load error: WARP has no tunnel over HTTP/1.1.
+- **`tls.disable_sni`** works with WARP only together with `tls.insecure: true`: without it upstream
+  also checks the certificate chain, which WARP does not pass. The server key is still checked
+  against `public_key`.
+- **Sniffing guard `lx.sniff_guard`** ([§13](#13-the-lx-root-block)) applies to `masque-client` as a
+  node: the `quic` section on h3, the `tls` section on the h2 ClientHello. In
+  `nodes.outbound_type` the type is `masque-client`; a WARP node, short or in full, always counts as
+  `sni_mismatch`.
+- **Read deadline on the path through `detour`** (SPEC 146): a conn without a working
+  `SetReadDeadline` (vless XUDP over ws and the like) gets one before it is handed to quic-go;
+  otherwise a failed h3 dial never returns.
+- **Connection test** (SPEC 139) shows one `auth` stage: the age and HTTP version of the live
+  tunnel, or the wait for it to come up.
+- **Idle sleep** (1.15 line): with `lx.masque.idle_timeout` set, the tunnel sleeps after that long
+  without packets and dials and wakes on the next one. A connection that wakes it waits for the
+  tunnel, up to 15 s. The endpoint has no key of its own; without the global key the tunnel stays
+  up. A `urltest` group that probes more often than the window keeps it awake. Upstream's
+  `on_demand` works alongside: it pauses a node nothing in the routing refers to
+  ([rules of the sleep](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/ALGORITHM.md)).
+- **The journal names the HTTP version** of every session: `tunnel established over h3`, or
+  `tunnel established over h2 (h3 failed: <error>)` after a fallback.
+
+Details, experiment results and the seams — [SPEC 110](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md).
 
 ---
 
@@ -474,7 +553,8 @@ obfuscated tunnels and RTP are not recognised.
 ```
 
 📖 The signs of each protocol, sniffer order, a router example and what is not recognised are in
-[lx-sniff.md](lx-sniff.md).
+[lx-sniff.md](lx-sniff.md); where sniffing sits on a connection's path and why a `reject` below `sniff`
+gives a break rather than a refusal is in [lx-connection-path.md](lx-connection-path.md).
 
 ## 12. Validate & build
 
@@ -514,10 +594,11 @@ canonical: empty sub-blocks are dropped.
 | `wg.idle.lazy_build` | `false` | build the device on first connection, not at start |
 | `wg.idle.build_max` | `0` | at most N built devices at once; `0` — no cap |
 | `wg.idle.build_overflow` | `wait` | at the cap: `wait` — wait, `build` — build past the cap |
-| `wg.buffers.read_datagram_count` | `128` | datagrams per socket read, 1–128; fewer — less memory |
-| `wg.buffers.send_by_mtu` | `true` | read buffers by the tunnel MTU; `false` — 64 KB, for diagnostics |
+| `wg.buffers.read_datagram_count` | `128` | deprecated, 1–128; does nothing on the 1.15 line, a warning is printed |
+| `wg.buffers.send_by_mtu` | `false` | `false` — upstream's algorithm (shared slab, copy into a small buffer); `true` — a single packet is read straight into a buffer sized by the MTU |
+| `wg.buffers.receive_copy` | `memory` | `auto` \| `memory` \| `speed`: copy a received message into a small buffer (`auto` as upstream — darwin/ios only; `memory` — everywhere; `speed` — never) |
 | `wg.connected_socket` | `false` | connect the tunnel socket to the server address; Linux and Android |
-| `masque.idle_timeout` | off | one sleep window for `masque` nodes without their own `idle_timeout` |
+| `masque.idle_timeout` | off | one sleep window for `masque` outbounds without their own `idle_timeout` and, on the 1.15 line, for every `masque-client` endpoint |
 | `trusttunnel.idle_timeout` | `5m` | one idle window for `trusttunnel` nodes without their own `idle_timeout` |
 | `detour` | `true` | what the core does to a node under `detour`: `true` — MTU alignment `clamp` and every strip filter, `false` — upstream behaviour, or an object |
 | `detour.mtu_align` | `clamp` | fitting MTU and packet size of nodes above tunnels: `off`, `fill`, `clamp` |
@@ -532,6 +613,9 @@ canonical: empty sub-blocks are dropped.
 | `sniff_guard.tls/quic.delay` | `300ms` | the pause of the `delay` method |
 | `sniff_guard.tls/quic.persist` | `false` | keep relay labels in `experimental.cache_file` |
 | `sniff_guard.tls/quic.detour_type` | the shared map | a separate `detour_type` map for TLS or QUIC |
+| `fast_fail` | off | refuse the app in the early pass when a tunnel by its settings cannot deliver the flow: `true` — both checks, an object — the named ones |
+| `fast_fail.ip_version` | `false` | the tunnel has no address of the destination's IP version |
+| `fast_fail.allowed_ips` | `false` | the destination is outside the tunnel peers' `allowed_ips` |
 
 ```jsonc
 "lx": {
@@ -548,6 +632,12 @@ canonical: empty sub-blocks are dropped.
 Removed keys (`lx.quic_sniff_decoy`, `lx.awg_masquerade`, the flat `lx.wg` idle keys,
 `route.lx_idle_*`) are a load error; what to set instead is in
 [lx-block.md](lx-block.md#removed-keys).
+
+For TCP behind a `sniff` line, `lx.fast_fail` works together with the `tcp_lookahead` key on that
+line: `true` or `{"ip_version": [6]}` takes TCP further down the rules without a name, to the
+outbound. The recommended form is `"lx": {"fast_fail": true}` and
+`"tcp_lookahead": {"ip_version": [6]}`; forms, the algorithm and examples are in
+[lx-connection-path.md](lx-connection-path.md#8-lxfast_fail-a-refusal-from-a-tunnel-that-cannot-deliver-the-connection).
 
 📖 Each sub-block with its logic, load errors and examples is in [lx-block.md](lx-block.md); the
 sleep energy model is in [lx-energy.md](lx-energy.md).

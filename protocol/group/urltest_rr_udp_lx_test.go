@@ -185,7 +185,7 @@ func (f *udpFixture) keyOn(t *testing.T, slot int) context.Context {
 	t.Helper()
 	n := uint64(len(f.pool()))
 	for i := 0; i < 10000; i++ {
-		metadata := &adapter.InboundContext{Domain: "example.org", ProcessInfo: &adapter.ConnectionOwner{ProcessPath: "/app/" + strconv.Itoa(i)}}
+		metadata := &adapter.InboundContext{Domain: "example.org", ProcessInfo: &adapter.ConnectionOwner{ProcessPaths: []string{"/app/" + strconv.Itoa(i)}}}
 		ctx := adapter.WithContext(context.Background(), metadata)
 		if hashKey(f.s.balancer.stickyKey(ctx, udpSite()))%n == uint64(slot) {
 			return ctx
@@ -312,7 +312,7 @@ func TestRRUDP_keyTableUntouched(t *testing.T) {
 	ctx := f.keyOn(t, 0)
 	// TCP shifted the key off a: the site was refused through live a.
 	f.s.rrShiftOn(f.s.balancer.rrKeyOf(ctx, udpSite()), 0, "a", rrShiftK1)
-	if shift := f.s.balancer.memory.shifts.shiftOf(f.s.balancer.rrKeyOf(ctx, udpSite()).table); shift != 1 {
+	if shift := f.s.balancer.memory.shifts.shiftOf(f.s.balancer.rrKeyOf(ctx, udpSite())); shift != 1 {
 		t.Fatalf("precondition: TCP shifted the key by 1, got %d", shift)
 	}
 	packetConn, err := f.s.ListenPacket(ctx, udpSite())

@@ -7,7 +7,7 @@
 | Field | Value |
 |------|----------|
 | Type | R (refactor) — moving MASQUE from our own implementation to the upstream one with a thin layer for Cloudflare WARP |
-| Status | I (implemented) — 2026-11-05, branch `lx-1.15`: seams in the code, unit tests, live WARP on NanoPi (h3 and h2 — `warp=on`); not merged into `lx` (the 1.15 line is prereleases only). Not verified live: the S4 fallback on a real silent endpoint, `on_demand` against the idle timer, battery, the config mapping in LxBox and the launcher |
+| Status | I (implemented) — 2026-11-05, branch `lx-1.15`. WARP is set on `masque-client` with the short form `profile: cloudflare` or with upstream keys in full (§13); the short form expands into the upstream keys at load. The `lx.sniff_guard` and SPEC 161 seams stay in the code. Not verified live: the short form, `on_demand` against the idle timer, battery, the config generator in LxBox and the launcher |
 | Resumption condition | Upstream released 1.15.0 (or a beta with a frozen `transport/masque`, `transport/http` API), or the owner decided to go earlier |
 | Upstream snapshot | `upstream/testing` = `e85872e91` (`v1.15.0-alpha.9` + 2, 2026-09-28). The branch is re-pushed with force-push: the line numbers below are valid for this commit |
 | Our code snapshot | `lx` = `1f08c056c` (`v1.14.2-lx.8`) |
@@ -23,8 +23,8 @@ the upstream client was not checked on the wire and is marked as an assumption.
 | Does the upstream `masque-client` replace our outbound | No: it does not work with WARP out of the box |
 | Keep our own transport implementation | No. We take the upstream transport, stack, lifecycle and TLS |
 | Keep our own `masque` type and our own config keys | Not required. The owner's decision 2026-09-28: the config mapping in LxBox and the launcher changes easily, key compatibility is not a constraint |
-| What stays ours | The WARP seams (§6) and the fallback to h2 on silence after the QUIC handshake |
-| How many keys we add | One or two: `profile` and possibly `address`. Depends on stage P1 |
+| What stays ours | For WARP, the short form only: three keys that expand into upstream `masque-client` keys before the start, with no seams in the transport (§13). The seams of §6 and §12 describe the state before 2026-12-13 |
+| How many keys we add | Three: `profile`, `private_key`, `public_key` (§13). `address` is an upstream key |
 | When | After 1.15 stabilizes. The seams lie in files that upstream edits every week |
 
 ## 2. Upstream logic
@@ -129,7 +129,7 @@ The type is the **outbound** `masque`. Implementation: `protocol/masque/outbound
 | Event | What happens |
 |---|---|
 | Core start | Nothing: the tunnel is lazy |
-| First dial | Under the assembly mutex a gVisor stack is created, the tunnel is opened, two packet pumps start and, if `idle_timeout` is set, an idle watchdog |
+| First dial | Under the assembly mutex a gVisor stack (on the 1.15 line `transport/device`, SPEC 021 §Stack) is created, the tunnel is opened, two packet pumps start and, if `idle_timeout` is set, an idle watchdog |
 | Idle longer than `idle_timeout` | The tunnel, stack and pumps are torn down; the next dial assembles again |
 | Tunnel death | Everything is torn down, including the stack: open connections break. The cause is logged once |
 | Network change | Not handled. h3 notices it by the QUIC idle timeout, h2 by TCP keepalive |
@@ -169,7 +169,7 @@ determines the move.
 | Version memory | until the remembered one fails | a "broken" mark with a growing period |
 | HTTP/1.1 | no | yes |
 | HTTP/2 | by hand on `Framer`, plain CONNECT | the standard client, Extended CONNECT |
-| Stack | gVisor | the `sing-tun` stack or a system TUN |
+| Stack | gVisor (on the 1.15 line `transport/device`, the `sing-tun` stack) | the `sing-tun` stack or a system TUN |
 | ICMP | no | yes |
 | Sleep | idle timer | reference counting and device pause |
 | Response code | 2xx | strictly 200 |
@@ -397,11 +397,11 @@ In total 43–89 lines in five upstream files against ~4.5 thousand lines of our
 | Its own token `cf-connect-ip` | Seam S1 |
 | The address is issued at registration | Seam S2 |
 | Authenticity is by the endpoint key, the name in the certificate does not match the SNI | `certificate_public_key_sha256` skips the chain check — expressible in config |
-| The client certificate is self-signed from the registration key | Now it is issued for 24 hours at every start. Whether WARP accepts a long-lived one is not checked |
+| The client certificate is self-signed from the registration key | The `masque` outbound issues it for 24 hours at every start; the short form of `masque-client` issues it for 10 years at load (§13). WARP accepts the long-lived one: the NanoPi run of 2026-12-20, h3 and h2 |
 | The endpoint name in the SNI is cut by DPI | The SNI is set by the app; there will be no default in the core any more |
 | The request URI is `https://cloudflareaccess.com` with no path | In upstream the path must start with `/`. Which `:path` we send with an empty path and whether it matters to WARP is not checked |
 | From some egress addresses QUIC is ignored without a refusal | Seam S4 |
-| There is no tunnel on HTTP/1.1: `GET` with `Upgrade` gets `404 Not Found`, `CONNECT` gets `400 Bad Request` (16 request forms, §12) | The `cloudflare` profile does not go down to h1 and does not accept `version: 1` — seam S8 |
+| There is no tunnel on HTTP/1.1: `GET` with `Upgrade` gets `404 Not Found`, `CONNECT` gets `400 Bad Request` (16 request forms, §12) | The short form does not accept `version: 1` (§13). With the version not set the upstream order h3 → h2 → h1 stays: the client reaches h1 if the server negotiates `http/1.1` on TLS, and there WARP answers `404` |
 
 ### 7.2 Features of the upstream implementation
 
@@ -578,6 +578,11 @@ go stale from a re-push of `testing` as long as upstream has not changed the cap
 
 ## 12. Results of the first pass (2026-11-05, `lx-1.15`)
 
+> This section is the record of the first pass. The seams of the `cloudflare` profile it lists
+> (among them S8, the HTTP/1.1 ban at run time with `ErrTunnelHTTP1Refused`) left the code when
+> upstream `v1.15.0-beta.1` brought keys for everything WARP needs. The current state is §13: of S8
+> only the load error of the short form with `version: 1` remains.
+
 Stand: NanoPi (OpenWrt 25.12, arm64), core `lx-1.15`, a new WARP registration (MASQUE), check
 `curl -x socks5h://… https://www.cloudflare.com/cdn-cgi/trace`.
 
@@ -624,6 +629,55 @@ and the cause (h3 is silent, h2 is not negotiated) was lost. Now `version: 1` wi
 ends with the error `ErrTunnelHTTP1Refused` without a request to the server. Without the profile the upstream
 behavior does not change. Tests: `TestOpenTunnelNoHTTP1`, `TestApplyLXProfileCloudflareRejectsHTTP1`.
 
+**Keys and defaults of the `cloudflare` profile (2026-11-13, the owner's decision; the rules in force are in §13).** A WARP node is written with what
+the registration returned; the profile fills in the rest (`protocol/masque/warp_keys_lx.go`, one seam line
+at the start of `NewClientEndpoint`):
+
+| What | Profile | Override |
+|---|---|---|
+| Client certificate | the `private_key` key (base64 DER EC): the core issues a self-signed certificate at start, valid for 10 years — the process lives for months, WARP accepts a long-lived one | `tls.client_certificate` + `tls.client_key`; together with `private_key` — an error |
+| Endpoint key pin | the `public_key` key (base64 DER PKIX) → `tls.certificate_public_key_sha256` | a pin in `tls`; together with `public_key` — an error |
+| SNI | `www.cloudflare.com` | `tls.server_name`, `tls.disable_sni` |
+| Authority | `cloudflareaccess.com` | `headers.Host` |
+| keepalive | 30 s (upstream 10 s) | `keep_alive_period` |
+| TLS | enabled | — |
+
+`private_key` and `public_key` without the `cloudflare` profile are a config error. The profile does not touch `path`:
+the WARP `:path` does not matter (§12, question 6). The profile does not enable `on_demand`: the key is a boolean, an explicit `false`
+cannot be told apart from its absence.
+
+**`masque-client` has no idle timer (the owner's decision 2026-11-13).** In the apps it was
+off by default, there is no measurement of a gain, hysteria2 and tuic behave the same; the case "many
+nodes, one works" is covered by `on_demand`. Since 2026-11-26 `lx.masque.idle_timeout` is accepted
+again — for the returned `masque` outbound (below), it has no effect on `masque-client`.
+Bring the timer back as a layer over `Suspend`/`Resume` — if a battery measurement shows a loss (§7.3).
+
+**The read deadline for quic-go (SPEC 146) is carried over.** The upstream h3 path hands the conn from the dialer to
+`qtls.DialEarly`; when a one-shot transport fails, quic-go sets a read deadline and waits for the read
+loop to exit. A conn through a stream `detour` has no deadline — the dial would not return, holding the lock
+of the HTTP client. `lxdatagram.ReadDeadlineDialer` wraps the UDP conns of the `masque-client` dialer on top of
+the SPEC 150 truncation; hysteria2 and tuic are not affected.
+
+**Fragmentation of the outer UDP (SPEC 028) and the ClientHello under `detour` (SPEC 060), 2026-11-13.**
+quic-go, having received a conn with access to the socket, sets the don't-fragment flag on it (`IP_PMTUDISC_PROBE`)
+on top of the dialer's setting. The first `masque-client` packet is `mtu` + 51 bytes of QUIC payload,
+1359 bytes on the wire with `mtu` 1280. NanoPi stand, `eth0` mtu 1300: core 1.14 brings up h3
+(`warp=on`), `masque-client` without the seam — "no CONNECT response within 3s", h3 is lost; with the fallback
+it goes to h2. The seam: `options.UDPFragmentDefault = true` and `lxdatagram.OwnedSocketDialer` — the UDP conn
+is handed to quic-go without access to the socket, and the socket stays as the dialer configured it; an explicit
+`udp_fragment: false` returns the upstream behavior. After the seam, on mtu 1300 h3 comes up without the fallback
+(`assigned`, 5 MB in 0.75 s); on mtu 1500 — 20 MB in 2.0 s, as without the seam. The cost is the fine
+tuning of the quic-go socket (GSO, ECN, receive buffer), which the 1.14 outbound did not have either.
+`masque-client` gets the protection against sniffing on a relay (`lx.sniff_guard`, SPEC 060) as a node: h3 —
+through `lxdatagram.Dialer` by the node's tag, h2 — opening the tunnel runs inside `Node.Dial`
+(`ClientLXOptions.SniffGuardDial`), and the TLS hook shapes the ClientHello by the attempt's decision.
+
+**Connection test (SPEC 139).** The tunnel is opened by the endpoint's loop, not by a dial, so there are no `quic`
+and `auth` stages for the handshake and CONNECT, as the 1.14 outbound has. A dial through the endpoint writes one
+`auth` stage (`protocol/masque/conntest_lx.go`): a live tunnel — REUSED with the age and the HTTP version
+(`reuse=uncontrolled` under `fresh`); no tunnel — the stage lasts the wait for the tunnel to come up and ends with
+the error of the last connection attempt or with the version on which the tunnel came up.
+
 **Enumeration of request forms on HTTP/1.1 (2026-11-12, raw `openssl s_client` requests from NanoPi, the same
 client certificate).** The endpoint negotiates `http/1.1` if the client offers only it; with
 `h2,http/1.1` it picks `h2`. TCP ports 443, 500, 1701, 4500, 4443, 8443, 8095 answer the same way.
@@ -639,7 +693,7 @@ opens a tunnel was not found; S8 stays.
 
 **Truncation and decoy on `masque-client` (2026-11-12).** The endpoint's UDP dialer is wrapped in
 `lxdatagram.Dialer` — one line in `protocol/masque/client.go`: reading long datagrams is
-truncated as in the kernel (SPEC 150), on h3 `lx.quic_sniff_decoy` (SPEC 060) works with the type
+truncated as in the kernel (SPEC 150), on h3 `lx.sniff_guard` (SPEC 060; before lx.34 — `lx.quic_sniff_decoy`) works with the type
 `masque-client` in `outbound_type` (it is also the default on the 1.15 line instead of `masque`). The failure of an attempt is
 detected indirectly, by the conn lifetime (as in hysteria2), because the QUIC handshake runs
 inside the upstream client. Stand: `mode: all`, `send: retry` — `warp=on`; `send: always` without
@@ -647,7 +701,118 @@ a relay — CONNECT without an answer. A control on core 1.14 (the `masque` outb
 the same key) gave the same: the QUIC handshake passes, there is no answer to CONNECT. The cause — WARP or the stand's uplink —
 was not separated; through a relay on the 1.15 line the decoy was not checked.
 
-The old `masque` type (the 1.14 line outbound) is removed on `lx-1.15`; a config with it gets the error
-"removed in 1.15; use the masque-client endpoint" (`include/masque_removed_lx.go`). The owner's launcher
-config carries two such nodes and a WG endpoint with a `detour` to one of them — until the mapping in
-the launcher and LxBox is changed, the 1.15 core will not accept it.
+Since 2026-11-26 the `masque` outbound of the 1.14 line lives on `lx-1.15` next to `masque-client` (the owner's
+decision: "add our masque so that it sits next to masque-client"), in the same Go packages. The WireGuard 1.15 stack
+device hands packets only to its own peers, so the outbound runs on the upstream
+`transport/device` through the adapter `protocol/masque/device_lx.go`, without GRO. The 1.15 core accepts launcher and LxBox configs with
+`masque` nodes without a mapping change. From 2026-11-05 to 2026-11-26 the type returned
+an explanatory error (`include/masque_removed_lx.go`, removed).
+
+## 13. WARP: the short form and the upstream keys (`lx-1.15`)
+
+A WARP node in the short form (the owner's decision 2026-12-20: "I want to simplify writing
+configs"; secrets omitted):
+
+```json
+{
+  "type": "masque-client", "tag": "warp",
+  "server": "162.159.198.2", "server_port": 443,
+  "profile": "cloudflare",
+  "private_key": "<registration key>",
+  "public_key": "<WARP server key>",
+  "address": ["172.16.0.2/32", "<registration IPv6>/128"],
+  "mtu": 1280
+}
+```
+
+`private_key` is base64 of the DER EC private key, `public_key` is base64 of the DER PKIX public
+key, the same as for the `masque` outbound. Rules:
+
+1. `profile` takes `cloudflare`. No key — no profile, the behavior is upstream's; any other value
+   is a load error.
+2. The profile fills in the keys of the table below. It does not touch the HTTP version and the MTU:
+   upstream's defaults apply.
+3. A key written in the config wins; the profile fills in only what is not set, `headers` — each
+   header on its own, whatever the case of its name. `tls.enabled` is always turned on.
+4. Load errors: `profile` without `private_key`, `public_key` or `address` (WARP assigns the
+   addresses at registration and does not send them); `private_key` or `public_key` without
+   `profile`; `private_key` with a client certificate or key in `tls` (`client_certificate`,
+   `client_key` or their `_path`); `public_key` with `tls.certificate_public_key_sha256`; `profile`
+   with `version: 1`, WARP has no tunnel over HTTP/1.1 (§12): "masque profile cloudflare has no
+   HTTP/1.1 tunnel: use version 3 or 2".
+5. A node written with upstream keys in full works as before.
+
+| Upstream key | What the profile sets |
+|---|---|
+| `protocol` | `cf-connect-ip` |
+| `capsule_include_context_id` | `false` |
+| `http2_connect_mode` | `plain` |
+| `keep_alive_period` | `30s`, on h3 and h2 (the owner's decision 2026-12-20: the `masque` outbound runs with it on the clients). Without the profile upstream's 10 s stay |
+| `headers` | `Host: cloudflareaccess.com`, `Cf-Connect-Proto: cf-connect-ip`, `Pq-Enabled: false` |
+| `tls.enabled` | `true` |
+| `tls.server_name` | `www.cloudflare.com` |
+| `tls.client_certificate`, `tls.client_key` | from `private_key`: a self-signed certificate, serial number 1, valid for 10 years from the load: it is issued once and the process lives for months (AI PM decision 2026-12-20; the `masque` outbound issues one for 24 hours at every start) |
+| `tls.certificate_public_key_sha256` | from `public_key`: SHA-256 of its PKIX DER |
+
+On h3 quic-go sends a keepalive no less often than half the idle timeout of the connection, the
+smaller of ours and the server's. Upstream leaves ours at quic-go's 30 s, so the actual period with
+`30s` is 15 s at most; `idle_timeout` raises it. On h2 the period is 30 s.
+
+The keys are a structure of the fork, `MASQUEClientLXOptions` in `option/masque_client_lx.go`,
+embedded into the upstream options by one line of `option/masque.go`.
+`TestMASQUEClientNoDuplicateKeys` fails when a sync brings a second field with the same JSON key.
+The profile is expanded in the pre-pass of `box.New` (`applyLXOptions`), after the chain rewrite and
+before everything that reads the nodes, so `lx.sniff_guard`, `mtu_align` and `lx.fast_fail` see
+upstream keys; `run`, `check`, the daemon and libbox all go through it. `format` and
+`GetRunningConfig` keep the short form. `GetEffectiveConfig` returns the expanded node, the client
+key included. The changes of `GetOutboundConfig` carry `by.type: masque_profile` and every
+value as it is, the private key, the client certificate and the client key included (owner's decision
+2026-12-20), so applied to `original` they give `effective`. The log has none of these values.
+
+The same node with upstream keys in full. All of them are upstream's since `v1.15.0-beta.1`; the
+client certificate and the pin are prepared by the app. `lx.sniff_guard` recognises WARP by the
+`protocol: cf-connect-ip` token. `TestMASQUEClientProfileEqualsSPECSamples` expands the short form
+above and compares it with this sample, in both languages. Secrets omitted:
+
+```json
+{
+  "type": "masque-client", "tag": "warp",
+  "server": "162.159.198.2", "server_port": 443,
+  "tls": {
+    "enabled": true, "server_name": "www.cloudflare.com",
+    "client_certificate": ["<PEM of the self-signed certificate from the registration key>"],
+    "client_key": ["<PEM of the registration key, EC PRIVATE KEY>"],
+    "certificate_public_key_sha256": ["<base64 SHA-256 of the endpoint key's PKIX DER>"]
+  },
+  "headers": { "Host": "cloudflareaccess.com", "Cf-Connect-Proto": "cf-connect-ip", "Pq-Enabled": "false" },
+  "protocol": "cf-connect-ip",
+  "capsule_include_context_id": false,
+  "http2_connect_mode": "plain",
+  "keep_alive_period": "30s",
+  "address": ["172.16.0.2/32", "<registration IPv6>/128"],
+  "mtu": 1280
+}
+```
+
+Stand 2026-12-13: NanoPi, core `v1.15.0-lx.1-rc.4`, the node with upstream keys in full, check `curl … /cdn-cgi/trace` through socks. For
+comparison, the `masque` outbound with `profile: cloudflare` on the same binary.
+
+| Run | Upstream keys | `masque` outbound |
+|---|---|---|
+| `version: 3`, no fallback | 3 of 3 `warp=on` | 1 of 1 |
+| `version: 2` | 3 of 3 `warp=on` | 1 of 1 |
+| auto | 3 of 3, h3 | 1 of 1, h3 |
+| auto, outgoing UDP to the endpoint blocked (write error) | h2, 2.3 s to `warp=on` | h2, 2.4 s |
+| auto, incoming UDP from the endpoint silently dropped | h2, 7.5 s | h2, 5.4 s |
+| auto, handshake and CONNECT pass, then silence | h2 after the QUIC idle timeout, 33–40 s | h2, 35.6 s |
+| back after the block is lifted | h3 | h3 |
+
+Findings: WARP does not need the 0x276 setting (S5); the upstream fallback to h2 on QUIC silence is
+2 s slower than ours; on silence after the tunnel is up both implementations wait for the QUIC idle
+timeout (30 s), which the S4 budget did not cover. The upstream client does not log the HTTP version
+the tunnel came up on or whether it fell back.
+
+What is left: a live WARP run of the short form; the config generator in LxBox and the launcher on the keys above; removing the `masque`
+outbound from the 1.15 line once LxBox on that line is out (the `lx.masque.idle_timeout` idle timer
+and the auto mode's memory of the working version, SPEC 121, go with it); a battery measurement of
+`on_demand` against the idle timer (§7.3).

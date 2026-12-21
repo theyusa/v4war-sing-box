@@ -81,6 +81,7 @@ endpoint'ов и счётчики срабатываний правил. Build-t
 - [167 счётчики срабатываний правил](../TASKS/167-RULE_MATCH_COUNTERS/SPEC.ru.md) — ядро считает совпадения каждой записи `route.rules` и `dns.rules`, а для правил маршрутизации — их трафик, для вкладки Rules в LxBox.
 - [172 RPC ClearDNSCache](../TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.ru.md) — RPC очистки DNS-кэша в режиме демона, где у лаунчера нет `clash_api`.
 - [174 просмотр набора правил](../TASKS/174-RULE_SET_INSPECT/SPEC.ru.md) — `InspectRuleSet` в libbox отдаёт счётчики по видам условий и обрезанное дерево набора правил для окна просмотра, не загружая его в память второй раз.
+- [189 отказанные соединения](../TASKS/189-REFUSED_CONNECTIONS/SPEC.ru.md) — ядро запоминает, чему отказало правило `reject`, и отдаёт клиентам в потоке соединений.
 
 ### [007 URLTEST_BALANCE](007-URLTEST_BALANCE/FEATURE.ru.md)
 
@@ -122,7 +123,7 @@ Outbound `masque`: туннель CONNECT-IP ([RFC 9484](https://www.rfc-editor.
 - [098 корневой блок конфига `lx`](../TASKS/098-LX_ROOT_CONFIG_BLOCK/SPEC.ru.md) — `lx.masque.idle_timeout` как глобальный дефолт; ключ узла сильнее.
 - [107 сравнение с апстримом 1.15](../TASKS/107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.ru.md) — исследование: апстрим 1.15 добавил `masque-client` и `masque-server` по тем же путям; его клиент не работает с WARP без трёх швов.
 - [108 ожидания без предела](../TASKS/108-MASQUE_UNBOUNDED_WAITS/SPEC.ru.md) — починены три зависания без ошибки: запомненный h2 не возвращался к h3, закрытие зависшего h2-туннеля ждало таймаута TCP, ответ на CONNECT-IP по h3 ждали без контекста дайла.
-- [110 MASQUE на апстримном транспорте](../TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.ru.md) — на линии 1.15 MASQUE работает на апстримном endpoint `masque-client` с ключами форка `profile` и `address`.
+- [110 MASQUE на апстримном транспорте](../TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.ru.md) — на линии 1.15 MASQUE работает на апстримном endpoint `masque-client` с ключами форка `profile`, `private_key` и `public_key`.
 - [121 окно памяти h2 в `auto`](../TASKS/121-MASQUE_AUTO_MEMORY_TTL/SPEC.ru.md) — один случайный сбой h3 больше не привязывает узел к h2 до рестарта: память h2 — окно времени, которое растёт ступенями.
 - [137 утечка drainH3](../TASKS/137-MASQUE_DRAINH3_LEAK/SPEC.ru.md) — каждый apply в `lxd` оставлял старый box живым, и через несколько дней демон на роутере съедал оба ядра процессора без трафика.
 - [146 зависание Close на дедлайне detour](../TASKS/146-MASQUE_CLOSE_WEDGE_DETOUR_DEADLINE/SPEC.ru.md) — `Box.Close` висел за h3-дайлом через `detour`, чьё соединение отвергало дедлайны чтения.
@@ -260,6 +261,15 @@ Build-tag: `with_lx_impair`.
 
 - Задач пока нет.
 
+### [023 FAST_FAIL](023-FAST_FAIL/FEATURE.ru.md)
+
+Настоящий отказ вместо «соединено, потом обрыв»: туннель, который по настройкам не может
+доставить соединение (нет адреса версии IP, назначение вне `allowed_ips`), отказывает ему в
+раннем проходе, и программа сама переходит к следующему адресу. `lx.fast_fail` и ключ
+`tcp_lookahead` у `sniff`; по умолчанию выключено. Без build-tag.
+
+- [187 `lx.fast_fail`](../TASKS/187-FAST_FAIL/SPEC.ru.md) — блок, ключ `tcp_lookahead` и формальный [ALGORITHM.ru.md](../TASKS/187-FAST_FAIL/ALGORITHM.ru.md), утверждён владельцем 2026-12-19; идёт реализация.
+
 ## Процессные фичи
 
 ### [001 BUILD_CI_CD](001-BUILD_CI_CD/FEATURE.ru.md)
@@ -289,9 +299,9 @@ Build-tag: `with_lx_impair`.
 - [045 nil-dialer при выключенном TLS](../TASKS/045-TLS_DISABLED_NIL_DIALER_CRASH/SPEC.ru.md) — Trojan и VLESS с `tls.enabled: false` роняли процесс на первом дозвоне.
 - [046 DNS hijack останавливает пакетный цикл](../TASKS/046-DNS_HIJACK_PACKET_LOOP_STALL/SPEC.ru.md) — один DNS-сервер с `detour` на мёртвый outbound замораживал весь форвардинг туннеля; обмен вынесен из пакетного цикла.
 - [047 ранний RPC и nil-роутер](../TASKS/047-EARLY_RPC_NIL_ROUTER_CRASH/SPEC.ru.md) — смена сети во время `Box.Start()` роняла процесс в `ResetNetwork`.
-- [048 nil в хендшейке gVisor](../TASKS/048-GVISOR_HANDSHAKE_NIL_CRASH/SPEC.ru.md) — недостижимый узел при живых ретрансмитах SYN ронял gVisor; починено в третьем форк-сабмодуле.
+- [048 nil в хендшейке gVisor](../TASKS/048-GVISOR_HANDSHAKE_NIL_CRASH/SPEC.ru.md) — недостижимый узел при живых ретрансмитах SYN ронял gVisor; починено в третьем форк-сабмодуле на линии 1.14. На 1.15 gVisor нет, а с ним и сабмодуля.
 - [050 прогон urltest переживает рестарт](../TASKS/050-URLTEST_ZOMBIE_RUN_SURVIVES_RESTART/SPEC.ru.md) — URL-тест на полуживом узле висел навсегда и переживал Stop и Start; починены три дефекта, которые давали это только вместе.
-- [052 дедлайн соединения в netstack](../TASKS/052-NETSTACK_CONNECT_DEADLINE/SPEC.ru.md) — TCP-дайлы через gVisor-netstack были единственным путём без таймаута и ждали около 127 с; теперь у них таймаут, как у остальных.
+- [052 дедлайн соединения в netstack](../TASKS/052-NETSTACK_CONNECT_DEADLINE/SPEC.ru.md) — TCP-дайлы через собственный userspace-стек эндпоинта были единственным путём без таймаута и ждали расписание SYN (около 63 с на `tun.Go`, 127 с бэкоффа gVisor на линии 1.14); теперь у них таймаут, как у остальных.
 - [053 минимальная версия клиента REALITY](../TASKS/053-REALITY_MIN_CLIENT_VER/SPEC.ru.md) — REALITY-узлы на Xray v26.7.11 и новее молча уходили на камуфляжный сайт; версия клиента задаётся в апстримном файле.
 - [054 штраф и вторая попытка в `fastest`](../TASKS/019-URLTEST/HISTORY.md#task-054) — изменение поведения апстрима без опции: `fastest` реагирует на ошибки открытия боевых соединений TCP и UDP.
 - [060 `lx.sniff_guard`](../TASKS/060-TLS_FRAGMENT_AUTO_ON_DETOUR/SPEC.ru.md) — TLS-outbound'ы через `detour` молча не поднимались на части релеев, которые читают SNI и уводят соединение по этому имени; причина — настройка релея, защита — наша.
@@ -336,6 +346,11 @@ Build-tag: `with_lx_impair`.
 - [184 перезапуск ядра держит прежний экземпляр](../TASKS/184-CORE_RESTART_RETAINS_INSTANCE/SPEC.ru.md) — каждый старт ядра в том же процессе приложения оставлял прежний экземпляр, 9–10 МБ при ~1000 узлов; теперь остановленный экземпляр освобождается.
 - [185 встроенный материал OpenVPN с переводами строк CR](../TASKS/185-OPENVPN_INLINE_PEM_CR/SPEC.ru.md) — сертификат или ключ, вставленный строками из файла Windows, больше не останавливает узел ошибкой «failed to find any PEM data».
 - [186 срок простоя полузакрытого TCP-соединения](../TASKS/186-TCP_HALF_CLOSE_IDLE_TIMEOUT/SPEC.ru.md) — соединение, одна сторона которого закончила, держалось без срока и копило горутины и память; теперь его закрывают 2 минуты без байта.
+- [188 правила для соединений пира туннеля к устройству](../TASKS/188-HOST_INGRESS_RULES/SPEC.ru.md) — на линии 1.15 они доходили до устройства, не спрашивая `route.rules`, и закрытый туннель был открыт; теперь сначала спрашивают правила.
+- [191 память об отказанном QUIC-соединении](../TASKS/191-QUIC_REFUSAL_MEMORY/SPEC.ru.md) — сайт, запрещённый по домену, открывался по QUIC, когда браузер повторял отказанную попытку; теперь повторы получают отказ, пока не пройдёт 30 секунд без них.
+- [193 порядок входящих UDP-пакетов в QUIC-клиентах](../TASKS/193-QUIC_CLIENT_DATAGRAM_ORDER/SPEC.ru.md) — Hysteria 2, TUIC и Hysteria отдавали приложению пакеты пачки UDP не по порядку; исправлено в пятом форк-сабмодуле `sing-quic`.
+- [194 проверка задержки Clash API и секция `certificate`](../TASKS/194-CLASH_API_DELAY_CORE_CONTEXT/SPEC.ru.md) — проверка задержки из панели больше не показывает узел мёртвым, если адрес проверки подписан корнем из секции `certificate` конфига.
+- [195 отказ WARP сессии WireGuard после смены адреса](../TASKS/195-WG_WARP_SESSION_REFUSAL/SPEC.ru.md) — узел WARP молчал 15–20 секунд после возврата на Wi-Fi; ядро читает 16-байтный отказ WARP и сразу начинает новое рукопожатие. Проверено на живом WARP; на эмуляторе нет.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.ru.md)
 

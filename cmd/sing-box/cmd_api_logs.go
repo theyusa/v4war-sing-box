@@ -77,12 +77,13 @@ func runAPILogs() error {
 			if log.Level(entry.GetLevel()) > level {
 				continue
 			}
-			plainMessage := stripColors(entry.GetMessage())
+			coloredMessage := apiLogLine(entry) // lx: SPEC 192
+			plainMessage := stripColors(coloredMessage)
 			if searchQuery != "" && !strings.Contains(strings.ToLower(plainMessage), searchQuery) {
 				continue
 			}
 			if stdoutIsTerminal {
-				output.WriteString(entry.GetMessage())
+				output.WriteString(coloredMessage) // lx: SPEC 192
 			} else {
 				output.WriteString(plainMessage)
 			}

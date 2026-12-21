@@ -4,7 +4,7 @@
 
 [![Последний релиз](https://img.shields.io/github/v/release/Leadaxe/sing-box-lx?label=release)](https://github.com/Leadaxe/sing-box-lx/releases/latest)
 [![Загрузки](https://img.shields.io/github/downloads/Leadaxe/sing-box-lx/total)](https://github.com/Leadaxe/sing-box-lx/releases)
-[![Go-тулчейн](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.version)
+[![Go-тулчейн](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.version)
 [![Лицензия: GPL-3.0](https://img.shields.io/github/license/Leadaxe/sing-box-lx)](LICENSE)
 
 **sing-box-lx — доработанное клиентское ядро прокси и VPN на базе [sing-box](https://github.com/SagerNet/sing-box) для десктопа, Android и роутеров, совместимое с актуальными серверами Xray и AmneziaWG.** Форк добавляет то, чего эти серверы ждут от клиента: REALITY с постквантовым key share, транспорт XHTTP и VLESS `encryption` из Xray, AmneziaWG 2.0 / 3.x на WireGuard-endpoint, Cloudflare WARP через MASQUE и TrustTunnel. Вокруг протоколов — то, что нужно приложениям и роутерам на OpenWrt, чтобы эксплуатировать ядро: демон `lxd`, gRPC-API состояния, сон простаивающих туннелей.
@@ -51,10 +51,10 @@ make -f Makefile.lx lx-build        # → ./sing-box, версия вида vX.Y
 make -f Makefile.lx lx-check        # проверка примеров конфигов в lx-test/config/
 ```
 
-- **`--recurse-submodules` обязателен.** Четыре зависимости заменены форк-сабмодулями через `replace` в `go.mod`: `sing-tun`, `gvisor` и `utls` всегда, `wireguard-go` (рантайм AmneziaWG) — за `with_awg`. Клон без них не компилируется.
-- **Теги.** `make -f Makefile.lx lx-print-tags` печатает набор: клиентские теги апстрима без серверных (`with_acme`, `with_ccm` / `with_ocm`), плюс `with_purego` и теги форка `with_xhttp`, `with_awg`, `with_lx_command`, `with_lxd`, `with_lx_chain`, `with_trusttunnel`, `with_lx_impair`. Апстримный `Makefile` не тронут.
+- **`--recurse-submodules` обязателен.** Четыре зависимости заменены форк-сабмодулями через `replace` в `go.mod`: `sing-tun` и `utls` всегда, `wireguard-go` (рантайм AmneziaWG) — за `with_awg`, `sing-quic` (Hysteria, Hysteria 2, TUIC) — за `with_quic`. Клон без них не компилируется.
+- **Теги.** `make -f Makefile.lx lx-print-tags` печатает набор: теги апстрима по умолчанию (с 1.15 в них входят `with_acme`, `with_ccm` / `with_ocm`, `with_cloudflared`, `with_usbip`; `with_gvisor` больше нет — все туннели работают на собственном TCP/IP-стеке sing-tun), плюс `with_naive_outbound` с `with_purego` и теги форка `with_xhttp`, `with_awg`, `with_lx_command`, `with_lxd`, `with_lx_chain`, `with_trusttunnel`, `with_lx_impair`. Апстримный `Makefile` не тронут.
 - **Тулчейн.** Версия Go запинена в [`go.version`](go.version), её читает каждый джоб CI; версия апстрима, на которой стоит форк, — в [`upstream.version`](upstream.version).
-- **Android.** `make lib_install && make lib_android` собирает оба AAR. В AAR нет `clash_api` и `lxd`: Android-приложение управляет ядром через нативный `CommandClient`.
+- **Android.** `make lib_install && make lib_android` собирает оба AAR. В AAR нет `clash_api`, `usbip` и `lxd`: Android-приложение управляет ядром через нативный `CommandClient`.
 
 ## Фичи
 
@@ -121,7 +121,7 @@ VLESS-узел с транспортом XHTTP («splithttp») из Xray раб�
 
 ### Cloudflare WARP подключается через MASQUE по HTTP/3 или HTTP/2
 
-WARP работает там, где не отвечает его WireGuard-endpoint, а с `vhttp: h2` — и там, где фильтруется UDP 443. Outbound `masque` несёт целые IP-пакеты по CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)) через userspace-стек, спит в простое и сам переподключается.
+WARP работает там, где не отвечает его WireGuard-endpoint, а с `vhttp: h2` — и там, где фильтруется UDP 443. Outbound `masque` несёт целые IP-пакеты по CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)) через userspace-стек, спит в простое и сам переподключается. На линии 1.15 этот стек — generic stack device апстрима, без GRO перед ним.
 
 ```jsonc
 {
@@ -137,7 +137,9 @@ WARP работает там, где не отвечает его WireGuard-endp
 
 Ограничения: ядро не регистрирует устройство в WARP — ключи даёт клиентское приложение или конвертер. HTTP-прокси не может быть `detour` для `h3`, потому что это UDP; там нужен `h2`. MASQUE — не *маскировка* AmneziaWG из раздела выше: слово похожее, фича другая.
 
-Без build-тега (нужны `with_quic`, `with_gvisor`) · проверено на устройстве в Wi-Fi и LTE, `h3` и `h2` · [фича](SPECS/FEATURES/009-MASQUE_WARP/FEATURE.ru.md) · [конфиг](docs-lx/lx-config.ru.md#4-masque-outbound--cloudflare-warp) ([EN](docs-lx/lx-config.md#4-masque-outbound--cloudflare-warp)) · [справочник](docs-lx/protocols-transports.ru.md#3-masque-outbound-connect-ip--warp) ([EN](docs-lx/protocols-transports.md#3-masque-outbound-connect-ip--warp))
+Без build-тега (для `h3` нужен `with_quic`) · проверено на устройстве в Wi-Fi и LTE, `h3` и `h2` · [фича](SPECS/FEATURES/009-MASQUE_WARP/FEATURE.ru.md) · [конфиг](docs-lx/lx-config.ru.md#4-masque-outbound--cloudflare-warp) ([EN](docs-lx/lx-config.md#4-masque-outbound--cloudflare-warp)) · [справочник](docs-lx/protocols-transports.ru.md#3-masque-outbound-connect-ip--warp) ([EN](docs-lx/protocols-transports.md#3-masque-outbound-connect-ip--warp))
+
+В апстриме 1.15 есть свой endpoint [`masque-client`](docs/configuration/endpoint/masque-client.md); он доступен рядом с outbound'ом `masque`. Форк добавляет к нему слой WARP ([SPEC 110](SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.ru.md)): короткая форма `profile: cloudflare` с `private_key` / `public_key` подставляет апстримные ключи, нужные WARP; адреса туннеля из регистрации пишутся в апстримный `address`. HTTP/3 откатывается на HTTP/2. Проверено на живом WARP по h3 и h2 (OpenWrt arm64) с апстримными ключами целиком · [конфиг](docs-lx/lx-config.ru.md#endpoint-masque-client--слой-warp-spec-110)
 
 ### TrustTunnel работает клиентом и сервером
 
@@ -179,7 +181,7 @@ WARP работает там, где не отвечает его WireGuard-endp
 
 ```jsonc
 { "type": "urltest", "tag": "auto", "outbounds": ["node-a", "node-b", "node-c", "node-d"],
-  "mode": "balancer", "balancer": { "pool": 3 } }   // привязка по ["process","domain"] по умолчанию
+  "mode": "balancer", "balancer": { "pool": 3 } }   // по умолчанию один сайт — один узел
 ```
 
 Ограничения: восстановление по отказам соединений работает только в `balancer`; отказы UDP сайты не переносят; смена сети, о которой платформа не сообщила (в том числе Modern Standby на Windows), может один раз вычеркнуть живой узел, и он возвращается сам. Состояние пула для интерфейса (`GetPool`) есть в сборке с `with_lx_command`. Цена на соединение — [замеры](SPECS/TASKS/019-URLTEST/HISTORY.md#task-138-implementation-report).
@@ -341,7 +343,7 @@ upstream/stable  ──merge──►  lx  =  upstream  +  швы // lx  +  lx-�
 
 - **Каждый релиз `upstream/stable` вливается вручную, без ребейза.** По ветке `lx` не делается force-push; дрейф меряется только против `upstream/stable`.
 - **Код форка отделим.** Новый код живёт в своих файлах за build-тегами; правка в апстримном файле — блок с пометкой `// lx`, и `grep -rn "lx:begin"` перечисляет их все. Путь Go-модуля остаётся `github.com/sagernet/sing-box`.
-- **Четыре форк-сабмодуля, каждый — свой апстрим плюс несколько коммитов:** [wireguard-go-awg2-lx](https://github.com/Leadaxe/wireguard-go-awg2-lx) (рантайм AmneziaWG), [sing-tun-lx](https://github.com/Leadaxe/sing-tun-lx) (self-heal accept-loop), [gvisor-lx](https://github.com/Leadaxe/gvisor-lx) (nil-guard в рукопожатии), [utls-lx](https://github.com/Leadaxe/utls-lx) (пресеты Firefox 148 и Safari 26.3).
+- **Четыре форк-сабмодуля, каждый — свой апстрим плюс несколько коммитов:** [wireguard-go-awg2-lx](https://github.com/Leadaxe/wireguard-go-awg2-lx) (рантайм AmneziaWG), [sing-tun-lx](https://github.com/Leadaxe/sing-tun-lx) (self-heal accept-loop), [utls-lx](https://github.com/Leadaxe/utls-lx) (пресеты Firefox 148 и Safari 26.3), [sing-quic-lx](https://github.com/Leadaxe/sing-quic-lx) (порядок UDP-пакетов в клиентах Hysteria 2, TUIC и Hysteria).
 - **У исправлений есть срок годности.** Баги, найденные в реальной практике, чинятся здесь с тестом; каждый патч в [реестре HOTFIXES](SPECS/FEATURES/004-HOTFIXES/FEATURE.ru.md) называет условие, при котором его снимают.
 - **Релизы.** Теги `vX.Y.Z-lx.N` — стабильные, `-rc.N` / `-alpha.N` / `-beta.N` — пререлизы. Процедура — [раннбук релиза](docs-lx/lx-release-runbook.ru.md) ([EN](docs-lx/lx-release-runbook.md)); заметки — [`docs-lx/releases/`](docs-lx/releases/); инженерный лог — [lx-changelog.md](docs-lx/lx-changelog.md).
 - **Правила и процесс.** В [CONSTITUTION](SPECS/CONSTITUTION.ru.md) — правила, по которым живёт каждая фича; [`SPECS/FEATURES`](SPECS/FEATURES/README.ru.md) описывает текущее состояние каждой фичи, [`SPECS/TASKS`](SPECS/README.ru.md) — каждую единицу работы. Путь фичи и требования к PR — [CONTRIBUTING.ru.md](CONTRIBUTING.ru.md).
@@ -370,6 +372,7 @@ upstream/stable  ──merge──►  lx  =  upstream  +  швы // lx  +  lx-�
 | Как устроен TrustTunnel | [docs-lx/trusttunnel-protocols-explained.ru.md](docs-lx/trusttunnel-protocols-explained.ru.md) ([EN](docs-lx/trusttunnel-protocols-explained.md)) — формат на проводе, модель сессии, outbound и inbound |
 | Руководство по энергии | [docs-lx/lx-energy.ru.md](docs-lx/lx-energy.ru.md) ([EN](docs-lx/lx-energy.md)) — уровни сна, `tolerance: false`, конфиг для мобильного клиента |
 | Снифферы | [docs-lx/lx-sniff.ru.md](docs-lx/lx-sniff.ru.md) ([EN](docs-lx/lx-sniff.md)) |
+| Путь соединения через ядро | [docs-lx/lx-connection-path.ru.md](docs-lx/lx-connection-path.ru.md) ([EN](docs-lx/lx-connection-path.md)) — два прохода правил, сниффинг, отказ и обрыв, `lx.fast_fail` |
 | Руководство оператора `lxd` | [docs-lx/lxd-daemon.ru.md](docs-lx/lxd-daemon.ru.md) ([EN](docs-lx/lxd-daemon.md)) |
 | API наблюдаемости | [docs-lx/lxd-grpc-api.ru.md](docs-lx/lxd-grpc-api.ru.md) ([EN](docs-lx/lxd-grpc-api.md)) — контракт, на котором говорят клиенты: и демон, и Android-AAR |
 | Разбор OpenWrt | [docs-lx/openwrt-vpn-ssid.ru.md](docs-lx/openwrt-vpn-ssid.ru.md) ([EN](docs-lx/openwrt-vpn-ssid.md)) · [скрипты установки](scripts-lx/openwrt/README.ru.md) |
@@ -390,13 +393,13 @@ upstream/stable  ──merge──►  lx  =  upstream  +  швы // lx  +  lx-�
 | `lx-test/`, `scripts-lx/openwrt/` | примеры конфигов и живые стенды; роутерный установщик `lxd` |
 | `transport/v2rayxhttp/`, `option/v2ray_xhttp.go` | XHTTP |
 | `transport/wireguard/device_awg.go`, `option/wireguard_awg.go`, `submodules/wireguard-go` | AmneziaWG |
-| `protocol/masque/`, `option/masque_lx.go` | MASQUE / CONNECT-IP |
+| `protocol/masque/`, `option/masque_lx.go`, `option/masque_client_lx.go` | MASQUE / CONNECT-IP: outbound `masque` и слой WARP для `masque-client` |
 | `protocol/chain/`, `option/chain_lx.go` | `chain` |
 | `common/tls/` (`*_lx*`), `submodules/utls` | key share REALITY, фрагментация, пресеты отпечатков |
 | `common/sniff/*_lx.go` | снифферы |
 | `dns/transport/group/`, `common/dnstrack/` | группа DNS и трасса запросов за `SubscribeDNSQueries` |
 | `experimental/libbox/`, `daemon/` (швы `lx:`), `lxd/` | расширения `CommandClient` и демон |
-| `submodules/sing-tun`, `submodules/gvisor` | форк-сабмодули для TUN-стека |
+| `submodules/sing-tun` | форк-сабмодуль для TUN-стека |
 
 ## Поддержать проект
 

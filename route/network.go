@@ -15,6 +15,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/lxsniffguard"
 	"github.com/sagernet/sing-box/common/settings"
+	"github.com/sagernet/sing-box/common/sourceaddr"
 	"github.com/sagernet/sing-box/common/taskmonitor"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
@@ -39,10 +40,14 @@ type NetworkManager struct {
 	logger                  logger.ContextLogger
 	router                  adapter.Router
 	interfaceFinder         *control.DefaultInterfaceFinder
+	sourceAddresses         sourceaddr.Table
 	networkInterfaces       common.TypedValue[[]adapter.NetworkInterface]
 	autoDetectInterface     bool
 	defaultOptions          adapter.NetworkOptions
 	autoRedirectOutputMark  uint32
+	hostPort                common.TypedValue[tun.RoutedPort]
+	bridgeInterfaceAccess   sync.Mutex
+	bridgeInterfaces        []string
 	networkMonitor          tun.NetworkUpdateMonitor
 	interfaceMonitor        tun.DefaultInterfaceMonitor
 	packageManager          tun.PackageManager
@@ -57,6 +62,7 @@ type NetworkManager struct {
 	wifiMonitor             settings.WIFIMonitor
 	wifiState               adapter.WIFIState
 	networkEnvironment      uint64
+	gatewayMACAddresses     []string
 	stateAccess             sync.RWMutex
 	environmentUpdateAccess sync.Mutex
 	environmentUpdateTimer  *time.Timer
@@ -168,6 +174,11 @@ func (r *NetworkManager) Start(stage adapter.StartStage, scope *adapter.Scope) e
 			scope.Add(r.networkMonitor.Close)
 		}
 		if r.interfaceMonitor != nil {
+			sourceAddressUpdate := r.interfaceFinder.RegisterInterfaceUpdateCallback(r.sourceAddresses.Update)
+			scope.Add(func() error {
+				r.interfaceFinder.UnregisterInterfaceUpdateCallback(sourceAddressUpdate)
+				return nil
+			})
 			monitor.Start("initialize interface monitor")
 			err := r.interfaceMonitor.Start()
 			monitor.Finish()
@@ -274,6 +285,10 @@ func (r *NetworkManager) Initialize(ruleSets []adapter.RuleSet) {
 
 func (r *NetworkManager) InterfaceFinder() control.InterfaceFinder {
 	return r.interfaceFinder
+}
+
+func (r *NetworkManager) SourceAddresses() *sourceaddr.Table {
+	return &r.sourceAddresses
 }
 
 func (r *NetworkManager) UpdateInterfaces() error {
@@ -411,6 +426,31 @@ func (r *NetworkManager) AutoRedirectOutputMark() uint32 {
 	return r.autoRedirectOutputMark
 }
 
+func (r *NetworkManager) RegisterHostPort(port tun.RoutedPort) {
+	if r.hostPort.Load() != nil {
+		return
+	}
+	r.hostPort.Store(port)
+}
+
+func (r *NetworkManager) HostPort() tun.RoutedPort {
+	return r.hostPort.Load()
+}
+
+func (r *NetworkManager) RegisterBridgeInterface(interfaceName string) {
+	r.bridgeInterfaceAccess.Lock()
+	defer r.bridgeInterfaceAccess.Unlock()
+	if !slices.Contains(r.bridgeInterfaces, interfaceName) {
+		r.bridgeInterfaces = append(r.bridgeInterfaces, interfaceName)
+	}
+}
+
+func (r *NetworkManager) BridgeInterfaces() []string {
+	r.bridgeInterfaceAccess.Lock()
+	defer r.bridgeInterfaceAccess.Unlock()
+	return slices.Clone(r.bridgeInterfaces)
+}
+
 func (r *NetworkManager) AutoRedirectOutputMarkFunc() control.Func {
 	return func(network, address string, conn syscall.RawConn) error {
 		if r.autoRedirectOutputMark == 0 {
@@ -519,6 +559,16 @@ func (r *NetworkManager) FlushSystemDNSCache() {
 		flusher, isFlusher := inbound.(adapter.SystemDNSCacheFlusher)
 		if isFlusher {
 			flusher.FlushSystemDNSCache()
+		}
+	}
+}
+
+func (r *NetworkManager) ReleaseMemory(ctx context.Context) {
+	r.ResetNetwork(ctx)
+	for _, outbound := range r.outbound.Outbounds() {
+		keeper, isKeeper := outbound.(adapter.IdleConnectionKeeper)
+		if isKeeper {
+			keeper.CloseIdleConnections()
 		}
 	}
 }

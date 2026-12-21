@@ -9,6 +9,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/lxmtu"
 	"github.com/sagernet/sing-box/common/lxsniffguard"
+	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -21,10 +22,10 @@ import (
 // after this call. options is left in canonical form.
 //
 // Then the pre-pass, in this order (lx: SPEC 165 ALGORITHM §7.1): the chain
-// rewrite of `detour` (SPEC 165), the path-MTU alignment of every node above
-// an IP tunnel (SPEC 120, lx.detour.mtu_align), the sniff guard built over
-// the rewritten detour graph (SPEC 060). The effective config and the
-// changes per node are registered for GetEffectiveConfig/GetOutboundConfig.
+// rewrite of `detour` (SPEC 165), the profile of the masque-client nodes
+// (SPEC 110), the path-MTU alignment of every node above an IP tunnel (SPEC
+// 120, lx.detour.mtu_align), the sniff guard built over the rewritten detour
+// graph (SPEC 060). The effective config and the changes per node are registered for GetEffectiveConfig/GetOutboundConfig.
 //
 // A value is registered even when the block is absent, so a registry shared
 // across instances (daemon reloads) never hands a stale block to a new box.
@@ -32,6 +33,10 @@ func applyLXOptions(ctx context.Context, options *option.Options, logger log.Log
 	var rawSniffGuard *option.LXSniffGuardOptions
 	if options.LX != nil {
 		rawSniffGuard = options.LX.SniffGuard
+		// lx: 1.15 line — read_datagram_count is accepted and does nothing
+		if wg := options.LX.WG; wg != nil && wg.Buffers != nil && wg.Buffers.ReadDatagramCount != nil {
+			deprecated.Report(ctx, deprecated.OptionLXWGReadDatagramCount)
+		}
 	}
 	resolved, err := option.ResolveLX(options)
 	if err != nil {
@@ -43,6 +48,12 @@ func applyLXOptions(ctx context.Context, options *option.Options, logger log.Log
 	}
 	if changes == nil {
 		changes = make(map[string][]option.LXConfigChange)
+	}
+	// lx: SPEC 110 — after the chain rewrite, which works on the nodes as
+	// written and may set a key of the profile; before everything that reads
+	// the nodes, so only upstream keys are seen from here on.
+	if err := expandMASQUEProfiles(options, changes); err != nil {
+		return ctx, err
 	}
 	warnChainGroups(options, logger)
 	if err := checkDetourExcept(options, resolved.Detour); err != nil {
@@ -76,6 +87,31 @@ func applyLXOptions(ctx context.Context, options *option.Options, logger log.Log
 	// lx: SPEC 097 — a fresh build-budget slot per box; the WG endpoints fill
 	// it on first use (see adapter.LXBuildBudgetSlot).
 	return service.ContextWithPtr(ctx, &adapter.LXBuildBudgetSlot{}), nil
+}
+
+// expandMASQUEProfiles replaces `profile` of the masque-client endpoints by the
+// upstream keys it stands for (SPEC 110 §13) and records the changes. The
+// expanded nodes get options of their own; the caller's structs and the nodes
+// without a profile stay as they are.
+func expandMASQUEProfiles(options *option.Options, changes map[string][]option.LXConfigChange) error {
+	endpoints := append([]option.Endpoint(nil), options.Endpoints...)
+	for i, endpoint := range endpoints {
+		clientOptions, isClient := endpoint.Options.(*option.MASQUEClientEndpointOptions)
+		if !isClient {
+			continue
+		}
+		expanded, nodeChanges, err := clientOptions.ExpandLXProfile()
+		if err != nil {
+			return E.Cause(err, "endpoint[", endpoint.Tag, "]")
+		}
+		if expanded == nil {
+			continue
+		}
+		endpoints[i].Options = expanded
+		changes[endpoint.Tag] = append(changes[endpoint.Tag], nodeChanges...)
+	}
+	options.Endpoints = endpoints
+	return nil
 }
 
 // checkDetourExcept fails the start on an unknown tag in
@@ -135,7 +171,7 @@ func recordFragmentSet(options *option.Options, nodes map[string]bool) map[strin
 			continue
 		}
 		if wrapper, ok := outbound.Options.(option.OutboundTLSOptionsWrapper); ok {
-			if tls := wrapper.TakeOutboundTLSOptions(); tls != nil && tls.RecordFragment != nil {
+			if tls := wrapper.TakeOutboundTLSOptions(); tls != nil && tls.RecordFragmentChosenLx() {
 				set[outbound.Tag] = true
 			}
 		}
@@ -224,7 +260,11 @@ func copyAlignable(options *option.Options) {
 	}
 	endpoints := append([]option.Endpoint(nil), options.Endpoints...)
 	for i := range endpoints {
-		if typed, isWireGuard := endpoints[i].Options.(*option.WireGuardEndpointOptions); isWireGuard {
+		switch typed := endpoints[i].Options.(type) {
+		case *option.WireGuardEndpointOptions:
+			copied := *typed
+			endpoints[i].Options = &copied
+		case *option.MASQUEClientEndpointOptions: // 1.15 line: the alignment writes its mtu too
 			copied := *typed
 			endpoints[i].Options = &copied
 		}

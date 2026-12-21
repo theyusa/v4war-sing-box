@@ -10,12 +10,12 @@ import (
 
 	"github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/lxsniffguard"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/anytls"
 	"github.com/sagernet/sing-box/protocol/http"
 	"github.com/sagernet/sing-box/protocol/hysteria2"
-	"github.com/sagernet/sing-box/protocol/masque"
 	"github.com/sagernet/sing-box/protocol/shadowtls"
 	"github.com/sagernet/sing-box/protocol/trojan"
 	"github.com/sagernet/sing-box/protocol/trusttunnel"
@@ -57,13 +57,19 @@ const sniffGuardOutbounds = `[
   {"type": "hysteria2", "tag": "hysteria2", "server": "node.example", "server_port": 443, "password": "p", "tls": {"enabled": true, "server_name": "cover.example"}},
   {"type": "tuic", "tag": "tuic", "server": "node.example", "server_port": 443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "password": "p", "tls": {"enabled": true, "server_name": "cover.example"}},
   {"type": "trusttunnel", "tag": "trusttunnel", "server": "node.example", "server_port": 443, "username": "u", "password": "p", "tls": {"enabled": true, "server_name": "cover.example"}},
-  {"type": "masque", "tag": "masque", "profile": "standard", "vhttp": "h3", "server": "127.0.0.1", "server_port": 443, "uri": "https://127.0.0.1/.well-known/masque/ip/*/*/", "ip": "172.16.0.2", "tls": {"server_name": "cover.example"}},
   {"type": "socks", "tag": "socks", "server": "127.0.0.1", "server_port": 1080},
   {"type": "selector", "tag": "group", "outbounds": ["vless", "trojan"]}
 ]`
 
+// lx: SPEC 110 — on the 1.15 line MASQUE is the masque-client endpoint; the
+// guard reaches it inside the endpoint (no outbound wrapper), on_demand keeps
+// the tunnel from starting in the test.
+const sniffGuardEndpoints = `[
+  {"type": "masque-client", "tag": "masque", "server": "127.0.0.1", "server_port": 443, "path": "/.well-known/masque/ip/{target}/{ipproto}/", "tls": {"enabled": true, "server_name": "cover.example"}, "on_demand": true}
+]`
+
 func sniffGuardConfig(block string, extra string) string {
-	return `{"log": {"disabled": true}, "outbounds": ` + sniffGuardOutbounds + `, "lx": {"sniff_guard": ` + block + `}` + extra + `}`
+	return `{"log": {"disabled": true}, "outbounds": ` + sniffGuardOutbounds + `, "endpoints": ` + sniffGuardEndpoints + `, "lx": {"sniff_guard": ` + block + `}` + extra + `}`
 }
 
 const sniffGuardFullBlock = `{
@@ -101,7 +107,6 @@ func TestSniffGuardCheckFullBlock(t *testing.T) {
 		"hysteria2":   reflect.TypeOf((*hysteria2.Outbound)(nil)),
 		"tuic":        reflect.TypeOf((*tuic.Outbound)(nil)),
 		"trusttunnel": reflect.TypeOf((*trusttunnel.Outbound)(nil)),
-		"masque":      reflect.TypeOf((*masque.Outbound)(nil)),
 	}
 	for tag, protocolType := range covered {
 		outbound, loaded := manager.Outbound(tag)
@@ -109,6 +114,7 @@ func TestSniffGuardCheckFullBlock(t *testing.T) {
 		require.Contains(t, fmt.Sprintf("%T", outbound), "sniffGuardOutbound", tag)
 		require.Equal(t, methodNames(protocolType), methodNames(reflect.TypeOf(outbound)), tag)
 	}
+	require.NotNil(t, lxsniffguard.FromContext(ctx).Node("masque"), "the masque-client endpoint is a covered node")
 	for _, tag := range []string{"http-plain", "socks", "group"} {
 		outbound, loaded := manager.Outbound(tag)
 		require.True(t, loaded, tag)

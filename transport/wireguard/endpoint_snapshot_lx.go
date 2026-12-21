@@ -2,7 +2,7 @@ package wireguard
 
 // lx: issue #75 — snapshots of the swappable endpoint fields.
 //
-// Teardown, Rebuild and Close replace tunDevice, device, allowedIPs and the
+// Teardown, Rebuild and Close replace tunDevice, allowedIPs and the
 // return-path wrapper at run time (SPEC 020 level 3, SPEC 097), while the
 // dial, routing and bind-update paths read them with no lock in common with
 // those writers: a dial that passed the protocol layer's gate holds nothing,
@@ -74,18 +74,6 @@ func (e *Endpoint) loadTunDevice() Device {
 	e.deviceAccess.RLock()
 	defer e.deviceAccess.RUnlock()
 	return e.tunDevice
-}
-
-func (e *Endpoint) loadDevice() *device.Device {
-	e.deviceAccess.RLock()
-	defer e.deviceAccess.RUnlock()
-	return e.device
-}
-
-func (e *Endpoint) storeDevice(wgDevice *device.Device) {
-	e.deviceAccess.Lock()
-	e.device = wgDevice
-	e.deviceAccess.Unlock()
 }
 
 func (e *Endpoint) storeAllowedIPs(allowedIPs *device.AllowedIPs) {

@@ -3,19 +3,16 @@ package ikev2
 import (
 	"context"
 	"net/netip"
-	"os"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
-	boxDNS "github.com/sagernet/sing-box/dns"
-	dnsTransport "github.com/sagernet/sing-box/dns/transport"
+	"github.com/sagernet/sing-box/dns"
+	"github.com/sagernet/sing-box/dns/transport"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	ikev2 "github.com/sagernet/sing-box/internal/singikev2"
-	"github.com/sagernet/sing/common"
+	"github.com/sagernet/sing-ikev2"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -24,14 +21,17 @@ import (
 	mDNS "github.com/miekg/dns"
 )
 
-var _ adapter.DNSTransportWithPreferredDomain = (*DNSTransport)(nil)
+var (
+	_ adapter.DNSTransportWithPreferredDomain = (*DNSTransport)(nil)
+	_ adapter.DNSTransportWithConfiguration   = (*DNSTransport)(nil)
+)
 
-func RegisterDNSTransport(registry *boxDNS.TransportRegistry) {
-	boxDNS.RegisterTransport[option.IKEv2DNSServerOptions](registry, C.DNSTypeIKEv2, NewDNSTransport)
+func RegisterDNSTransport(registry *dns.TransportRegistry) {
+	dns.RegisterTransport[option.IKEv2DNSServerOptions](registry, C.DNSTypeIKEv2, NewDNSTransport)
 }
 
 type DNSTransport struct {
-	boxDNS.TransportAdapter
+	dns.TransportAdapter
 	ctx                    context.Context
 	logger                 logger.ContextLogger
 	endpointTag            string
@@ -45,6 +45,7 @@ type DNSTransport struct {
 	resolvers              []adapter.DNSTransport
 	defaultResolvers       []adapter.DNSTransport
 	resolverScope          *adapter.Scope
+	serverAddresses        []netip.Addr
 	domains                []string
 }
 
@@ -53,7 +54,7 @@ func NewDNSTransport(ctx context.Context, logger log.ContextLogger, tag string, 
 		return nil, E.New("missing endpoint tag")
 	}
 	return &DNSTransport{
-		TransportAdapter:       boxDNS.NewTransportAdapter(C.DNSTypeIKEv2, tag, nil),
+		TransportAdapter:       dns.NewTransportAdapter(C.DNSTypeIKEv2, tag, nil),
 		ctx:                    ctx,
 		logger:                 logger,
 		endpointTag:            options.Endpoint,
@@ -84,6 +85,7 @@ func (t *DNSTransport) Start(stage adapter.StartStage, scope *adapter.Scope) err
 		t.resolvers = nil
 		t.defaultResolvers = nil
 		t.resolverScope = nil
+		t.serverAddresses = nil
 		t.domains = nil
 		t.access.Unlock()
 		t.updateAccess.Unlock()
@@ -115,9 +117,9 @@ func (t *DNSTransport) updateConfiguration(configuration ikev2.TunnelConfigurati
 	resolverScope := adapter.NewScope(t.ctx, t.logger)
 	resolvers := make([]adapter.DNSTransport, 0, len(configuration.DNS))
 	for _, serverAddress := range configuration.DNS {
-		resolver := dnsTransport.NewUDPRaw(
+		resolver := transport.NewUDPRaw(
 			t.logger,
-			boxDNS.NewTransportAdapter(C.DNSTypeUDP, t.Tag()+"/"+serverAddress.String(), nil),
+			dns.NewTransportAdapter(C.DNSTypeUDP, t.Tag()+"/"+serverAddress.String(), nil),
 			t.endpoint,
 			M.SocksaddrFrom(serverAddress, 53),
 		)
@@ -138,6 +140,7 @@ func (t *DNSTransport) updateConfiguration(configuration ikev2.TunnelConfigurati
 	t.resolvers = resolvers
 	t.defaultResolvers = defaultResolvers
 	t.resolverScope = resolverScope
+	t.serverAddresses = slices.Clone(configuration.DNS)
 	t.domains = domains
 	t.access.Unlock()
 	if oldResolverScope != nil {
@@ -159,8 +162,16 @@ func (t *DNSTransport) Reset() {
 	}
 }
 
-func (t *DNSTransport) Raw() bool {
-	return true
+func (t *DNSTransport) ServerAddresses() []netip.Addr {
+	t.access.RLock()
+	defer t.access.RUnlock()
+	return t.serverAddresses
+}
+
+func (t *DNSTransport) SearchDomains() []string {
+	t.access.RLock()
+	defer t.access.RUnlock()
+	return t.domains
 }
 
 func (t *DNSTransport) PreferredDomain(domain string) bool {
@@ -173,73 +184,15 @@ func (t *DNSTransport) PreferredDomain(domain string) bool {
 }
 
 func (t *DNSTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
-	done := make(chan struct{})
-	var response *mDNS.Msg
-	var err error
-	t.ExchangeAsync(ctx, message, func(callbackResponse *mDNS.Msg, callbackErr error) {
-		response = callbackResponse
-		err = callbackErr
-		close(done)
-	})
-	<-done
-	return response, err
+	return transport.ExchangeSync(ctx, t, message)
 }
 
 func (t *DNSTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
-	if len(message.Question) != 1 {
-		callback(nil, os.ErrInvalid)
-		return
+	var searchDomains []string
+	if t.acceptSearchDomain {
+		searchDomains = t.SearchDomains()
 	}
-	t.access.RLock()
-	searchDomains := slices.Clone(t.domains)
-	t.access.RUnlock()
-	if t.acceptSearchDomain && len(searchDomains) > 0 && mDNS.CountLabel(message.Question[0].Name) == 1 {
-		t.exchangeWithSearchDomains(ctx, message, searchDomains, callback)
-		return
-	}
-	t.exchangeOnce(ctx, message, false, callback)
-}
-
-func (t *DNSTransport) exchangeWithSearchDomains(ctx context.Context, message *mDNS.Msg, searchDomains []string, callback func(response *mDNS.Msg, err error)) {
-	originalQuestion := message.Question[0]
-	singleLabel := strings.TrimSuffix(originalQuestion.Name, ".")
-	exchangers := make([]dnsTransport.AsyncExchanger, 0, len(searchDomains)+1)
-	for _, searchDomain := range searchDomains {
-		expandedName := singleLabel + "." + searchDomain
-		exchangers = append(exchangers, func(exchangeCtx context.Context, exchangeCallback func(response *mDNS.Msg, err error)) {
-			question := originalQuestion
-			question.Name = expandedName
-			rewritten := *message
-			rewritten.Question = []mDNS.Question{question}
-			t.exchangeOnce(exchangeCtx, &rewritten, true, func(response *mDNS.Msg, err error) {
-				if err == nil {
-					restoreOriginalQuestion(response, expandedName, originalQuestion)
-				}
-				exchangeCallback(response, err)
-			})
-		})
-	}
-	exchangers = append(exchangers, func(exchangeCtx context.Context, exchangeCallback func(response *mDNS.Msg, err error)) {
-		t.exchangeOnce(exchangeCtx, message, false, exchangeCallback)
-	})
-	dnsTransport.ExchangeSequential(ctx, exchangers, func(response *mDNS.Msg, err error) bool {
-		return err == nil && response.Rcode != mDNS.RcodeNameError
-	}, callback)
-}
-
-func (t *DNSTransport) exchangeOnce(ctx context.Context, message *mDNS.Msg, expanded bool, callback func(response *mDNS.Msg, err error)) {
-	name := message.Question[0].Name
-	resolvers := t.selectResolvers(name, expanded)
-	if len(resolvers) > 0 {
-		exchangers := common.Map(resolvers, func(resolver adapter.DNSTransport) dnsTransport.AsyncExchanger {
-			return func(exchangeCtx context.Context, exchangeCallback func(response *mDNS.Msg, err error)) {
-				resolver.ExchangeAsync(exchangeCtx, message, exchangeCallback)
-			}
-		})
-		dnsTransport.ExchangeSequential(ctx, exchangers, nil, callback)
-		return
-	}
-	callback(nil, boxDNS.RcodeNameError)
+	transport.ExchangeWithSearchDomains(ctx, message, searchDomains, t.selectResolvers, callback)
 }
 
 func (t *DNSTransport) selectResolvers(name string, expanded bool) []adapter.DNSTransport {
@@ -255,14 +208,3 @@ func (t *DNSTransport) selectResolvers(name string, expanded bool) []adapter.DNS
 	}
 	return nil
 }
-
-func restoreOriginalQuestion(response *mDNS.Msg, expandedName string, originalQuestion mDNS.Question) {
-	response.Question = []mDNS.Question{originalQuestion}
-	for _, resourceRecord := range response.Answer {
-		if strings.EqualFold(resourceRecord.Header().Name, expandedName) {
-			resourceRecord.Header().Name = originalQuestion.Name
-		}
-	}
-}
-
-var _ netip.Addr

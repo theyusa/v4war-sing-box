@@ -15,7 +15,7 @@
 |------|-----------|---------------|-------|
 | **XHTTP** транспорт (Xray "splithttp"/"xhttp") | `with_xhttp` | блок `transport` у VLESS / VMess / Trojan outbound | [§1](#1-xhttp-транспорт) |
 | **AmneziaWG 2.0/3.x** (AWG2, AWG3) обфускация | `with_awg` | промо-поля на `wireguard` endpoint | [§2](#2-amneziawg-203x-awg2-awg3) |
-| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` + `with_gvisor` | `outbounds[].type: "masque"` | [§3](#3-masque-outbound-connect-ip--warp) |
+| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` | `outbounds[].type: "masque"` | [§3](#3-masque-outbound-connect-ip--warp) |
 | **REALITY**-клиент (гибридный key share, `key_share`, фрагментация) и **VLESS `encryption`** | — (REALITY внутри `with_utls`) | блок `tls` у TLS-over-TCP outbound; плоское поле `encryption` у `vless` | [§5](#5-reality-и-vless-encryption) |
 | **TrustTunnel** outbound и inbound (протокол AdGuard VPN) | `with_trusttunnel` (+ `with_quic` для HTTP/3), в `LX_TAGS` с lx.21, не в AAR | `outbounds[].type` / `inbounds[].type: "trusttunnel"` | [§6](#6-trusttunnel-outbound-и-inbound) |
 
@@ -48,7 +48,7 @@ make -f Makefile.lx lx-build
 
 - XHTTP без `with_xhttp` → `XHTTP transport requires the with_xhttp build tag`
 - AWG-поле без `with_awg` → `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg`
-- `masque` outbound без `with_quic`+`with_gvisor` → тип `masque` не зарегистрирован (`unknown outbound type: masque`)
+- `masque` outbound без `with_quic` → тип `masque` не зарегистрирован (`unknown outbound type: masque`)
 - `trusttunnel` без `with_trusttunnel` → `trusttunnel is not included in this build, rebuild with -tags with_trusttunnel` (только в своей сборке без тега: `lx-build` несёт его с lx.21, Android AAR — нет; какие сборки несут TrustTunnel — в [§6](#6-trusttunnel-outbound-и-inbound))
 
 ---
@@ -91,6 +91,7 @@ make -f Makefile.lx lx-build
   - [3.10 Миграция со старой схемы](#310-миграция-со-старой-схемы)
   - [3.11 Примеры](#311-примеры)
   - [3.12 Частые грабли](#312-частые-грабли)
+  - [3.13 Endpoint `masque-client`](#313-endpoint-masque-client)
 - [4. gRPC-транспорт](#4-grpc-транспорт)
   - [4.1 `service_name`: формы Xray](#41-service_name-формы-xray)
 - [5. REALITY и VLESS `encryption`](#5-reality-и-vless-encryption)
@@ -799,8 +800,9 @@ AmneziaWG делит параметры на серверные и клиент�
 ## 3.1 Что это
 
 `masque` outbound переносит целые IP-пакеты поверх HTTP/3 или HTTP/2 через CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)),
-в первую очередь для Cloudflare WARP. Сборка требует `with_quic` и `with_gvisor`, оба есть в
-дефолтных `LX_TAGS`. Ключи и адреса ядро берёт готовыми из конфига: устройство регистрирует
+в первую очередь для Cloudflare WARP. Сборка требует `with_quic`, он есть в дефолтных `LX_TAGS`.
+На линии 1.15 userspace-стек — generic stack device апстрима (`transport/device`), без GRO перед
+ним. Ключи и адреса ядро берёт готовыми из конфига: устройство регистрирует
 клиент.
 
 > ⚠️ Блок `dns` верхнего уровня обязателен: outbound разрешает домены через DNS-роутер. Без
@@ -826,7 +828,7 @@ AmneziaWG делит параметры на серверные и клиент�
 | `tls` | object | — | — | стандартный outbound-блок TLS — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Тот же контейнер, что у любого TLS-outbound. Masque игнорирует на любом `vhttp`, с одной строкой предупреждения на узел: `alpn` (ALPN следует за `vhttp`), `utls`, `reality`, `ech`, `kernel_tx`, `kernel_rx` и `engine`, отличный от `go`; узел поднимается так, будто их нет |
 | `uri` | string | — | по профилю³ | CONNECT-IP request URI |
 | `mtu` | int | — | `1280` | MTU userspace-стека. На `h2` максимум `16000` (один IP-пакет = один HTTP/2 DATA frame). Узлы над masque (через `detour`, группу или на позиции `chain`) получают размер пакета под этот `mtu` автоматически: у туннелей — `mtu`, у hysteria2/tuic/hysteria — `initial_packet_size` и выключенный PMTUD (при 1280: 1232 для IPv6-сервера, 1252 для IPv4; [lx-block.ru.md](lx-block.ru.md#lxdetourmtu_align--выравнивание-mtu-и-размера-пакета-по-пути)). Внешний QUIC к серверу стартует с `mtu + 51` (кламп 1200…1452) |
-| `idle_timeout` | duration | — | наследует `lx.masque.idle_timeout`, иначе выкл | suspend туннеля после простоя (освобождает gVisor-стек, насосы и QUIC keepalive); следующий dial его пересобирает. Отсутствие ключа → глобальный `lx.masque.idle_timeout` ([lx-block.ru.md](lx-block.ru.md)); явный `0` или отрицательное держат узел поднятым при любом глобальном значении; включает только положительное значение |
+| `idle_timeout` | duration | — | наследует `lx.masque.idle_timeout`, иначе выкл | suspend туннеля после простоя (освобождает userspace-стек, насосы и QUIC keepalive); следующий dial его пересобирает. Отсутствие ключа → глобальный `lx.masque.idle_timeout` ([lx-block.ru.md](lx-block.ru.md)); явный `0` или отрицательное держат узел поднятым при любом глобальном значении; включает только положительное значение |
 | `keep_alive_period` | duration | — | `30s` | QUIC keepalive (только h3). Отрицательное значение отключает |
 | `network_list` | list | — | tcp+udp | L4-протоколы, идущие через туннель |
 
@@ -1016,7 +1018,20 @@ network_list=tcp+udp — всё по умолчанию. Не забудь бл�
    [§3.8](#38-idle-suspend-и-keepalive).
 
 **📖 Статус.** Проверено на устройстве end-to-end в Wi-Fi и LTE: `warp=on`, трафик идёт
-и по `h3`, и по `h2`, idle-suspend и самовосстанавливающийся reconnect работают.
+и по `h3`, и по `h2`, idle-suspend и самовосстанавливающийся reconnect работают. Эти прогоны были
+на линии 1.14, со стеком gVisor.
+
+## 3.13 Endpoint `masque-client`
+
+Апстрим 1.15 даёт endpoint'ы `masque-client` / `masque-server`; `masque-client` доступен рядом с
+outbound'ом `masque`. Их поля — в апстримных
+[docs/configuration/endpoint/masque-client.md](../docs/configuration/endpoint/masque-client.md)
+и [masque-server.md](../docs/configuration/endpoint/masque-server.md). Форк добавляет к
+`masque-client` короткую форму для WARP: `profile: cloudflare` с ключами `private_key` и
+`public_key`, которая раскрывается в апстримные ключи, —
+[lx-config.ru.md §4](lx-config.ru.md#endpoint-masque-client--слой-warp-spec-110), устройство — в
+[SPEC 110](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md). `lx.masque.idle_timeout` действует
+и на него; апстримный `on_demand` работает рядом.
 
 ---
 

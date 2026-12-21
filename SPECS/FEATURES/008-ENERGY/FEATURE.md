@@ -121,6 +121,11 @@ a build is needed, N of N built
 - **Wake-up is transparent to traffic**: an access to a sleeping node is not lost,
   it is paid for with delay.
 - **The freeing countdown runs from falling asleep**, not from the last access.
+- **On the 1.15 line reachability is computed by upstream** (`ReferenceManager`): the seeds are the rules with
+  the clash mode taken into account, the default node, DNS, inbounds, services and HTTP clients.
+- **A device has one sleep owner.** Upstream's `on_demand` on a WG node puts it to sleep and wakes it through
+  the same state accounting: such a node falls asleep as soon as its reference is gone, shows as `asleep` and is not
+  woken while it is switched off by hand. It combines with the `lx.wg` keys.
 - **A disabled feature starts nothing** — without a threshold the periodic
   sweep does not start at all.
 - **The ceiling does not cut live things**: a node with an unfinished access, an established

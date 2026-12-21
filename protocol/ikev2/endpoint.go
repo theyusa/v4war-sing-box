@@ -13,9 +13,11 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	ikev2transport "github.com/sagernet/sing-box/transport/ikev2"
-	ikev2 "github.com/sagernet/sing-box/internal/singikev2"
+	"github.com/sagernet/sing-box/transport/device"
+	"github.com/sagernet/sing-ikev2"
 	"github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing-tun/gtcpip/header"
+	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -83,9 +85,12 @@ func (e *endpointBase) newDNSPacket(ctx context.Context, user string, payload []
 	e.router.HijackDNSPacket(ctx, payload, writer, metadata)
 }
 
-func (e *endpointBase) judgeFlow(user string, localAddresses []netip.Prefix, network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
+func (e *endpointBase) judgeFlow(ctx context.Context, user string, localAddresses []netip.Prefix, network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
 	if isEndpointLocalAddress(localAddresses, destination.Addr()) {
-		return tun.FlowVerdict{Action: tun.ActionAccept}
+		if e.system {
+			return tun.FlowVerdict{Action: tun.ActionAccept}
+		}
+		return adapter.JudgeHostFlow(ctx, e.network, e.logger, network, source, destination)
 	}
 	return adapter.JudgeFlow(e.router, adapter.InboundContext{Inbound: e.Tag(), InboundType: e.Type(), User: user}, network, source, destination, firstPacket)
 }
@@ -103,11 +108,11 @@ func loopbackAddressFor(address netip.Addr) netip.Addr {
 	return netip.IPv6Loopback()
 }
 
-func newDeviceOptions(ctx context.Context, logger log.ContextLogger, handler tun.Handler, options option.IKEv2EndpointOptions, udpTimeout time.Duration, mtu uint32, address []netip.Prefix) ikev2transport.DeviceOptions {
+func newDeviceOptions(ctx context.Context, logger log.ContextLogger, handler tun.Handler, options option.IKEv2EndpointOptions, udpTimeout time.Duration, mtu uint32, address []netip.Prefix) *device.Options {
 	if udpTimeout == 0 {
 		udpTimeout = C.UDPTimeout
 	}
-	return ikev2transport.DeviceOptions{
+	return &device.Options{
 		Context:         ctx,
 		Logger:          logger,
 		System:          options.System,
@@ -121,7 +126,7 @@ func newDeviceOptions(ctx context.Context, logger log.ContextLogger, handler tun
 		Name:            options.Name,
 		NamePrefix:      "ikev2",
 		MTU:             mtu,
-		Configuration: ikev2transport.Configuration{
+		Configuration: device.Configuration{
 			MTU:     mtu,
 			Address: address,
 		},
@@ -156,9 +161,41 @@ func buildTimingOptions(options option.IKEv2ProtocolOptions) ikev2.TimingOptions
 	}
 }
 
-func writeRejectedPackets(logger log.ContextLogger, rejectedPackets []ikev2.RejectedPacket) {
-	if len(rejectedPackets) == 0 {
+func writeRejectedPackets(tunnelDevice device.Device, logger log.ContextLogger, rejectedPackets []ikev2.RejectedPacket) {
+	headroom := tunnelDevice.FrontHeadroom()
+	inet4Address, inet6Address := tunnelDevice.PortAddresses()
+	replies := make([]*buf.Buffer, 0, len(rejectedPackets))
+	for _, rejectedPacket := range rejectedPackets {
+		var (
+			errorType tun.ICMPError
+			mtu       uint32
+		)
+		switch rejectedPacket.Reason {
+		case ikev2.PacketRejectNoRoute:
+			errorType = tun.ICMPErrorNoRoute
+		case ikev2.PacketRejectTooBig:
+			errorType = tun.ICMPErrorPacketTooBig
+			mtu = rejectedPacket.MTU
+		default:
+			continue
+		}
+		sourceAddress := inet4Address
+		if header.IPVersion(rejectedPacket.Packet) == header.IPv6Version {
+			sourceAddress = inet6Address
+		}
+		reply, built := tun.BuildICMPError(rejectedPacket.Packet, errorType, sourceAddress, mtu, headroom)
+		if !built {
+			continue
+		}
+		replyBuffer := buf.As(reply)
+		replyBuffer.Advance(headroom)
+		replies = append(replies, replyBuffer)
+	}
+	if len(replies) == 0 {
 		return
 	}
-	logger.Debug("dropped ", len(rejectedPackets), " rejected IKEv2 data packets")
+	err := tunnelDevice.WriteInboundBuffers(replies)
+	if err != nil {
+		logger.Debug(E.Cause(err, "write ICMP error"))
+	}
 }

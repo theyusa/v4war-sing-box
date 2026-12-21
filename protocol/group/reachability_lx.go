@@ -4,19 +4,18 @@ package group
 import (
 	"context"
 
-	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing/service"
 )
 
-// invalidateReachability tells the router (SPEC 020) that the active routing tree
-// changed, so its cached reachable set must be recomputed. Called from the group
-// event points — a selector switch, a urltest auto-switch, a pool rebuild. Pulls
-// the invalidator out of the context the same way groups pull other services, so
-// protocol/group never imports route. A nil invalidator (feature/route absent) is
-// a no-op.
+// invalidateReachability tells the reference manager (SPEC 020) that the active
+// routing tree changed: a pool rebuild of round_robin re-shapes what the group
+// references. Since 1.15 upstream's reference manager recomputes on a URL test
+// history update, so the lx event points notify the shared history storage. A
+// context without one (tests) is a no-op.
 func invalidateReachability(ctx context.Context) {
-	if invalidator := service.FromContext[adapter.ReachabilityInvalidator](ctx); invalidator != nil {
-		invalidator.InvalidateReachability()
+	if history := service.PtrFromContext[urltest.HistoryStorage](ctx); history != nil {
+		history.NotifyUpdated()
 	}
 }
 

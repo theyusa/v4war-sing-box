@@ -37,31 +37,19 @@ type Endpoint struct {
 	allowedAddress []netip.Prefix
 	tunDevice      Device
 	returnDevice   *returnDeviceWrapper
-	device         *device.Device
+	device         atomic.Pointer[device.Device]
 	allowedIPs     *device.AllowedIPs
 	egressPool     *tun.UDPEgressPool
 	pause          pause.Manager
 	pauseCallback  *list.Element[pause.Callback]
-	resumeErr      common.TypedValue[error]
-	// lx: SPEC 071 — detached pause application. onPauseUpdated must never
-	// block inside the pause manager's lock; events apply asynchronously,
-	// serialized by pauseOpAccess, latest pauseSeq stamp wins. Close/Teardown
-	// bump the stamp under the same mutex so a queued application can never
-	// touch a device that is being shut down. pauseApplyHookForTest replaces
-	// the device side effect in unit tests (seam precedent: resumeErrHook).
-	pauseOpAccess         sync.Mutex
-	pauseSeq              atomic.Uint64
-	pauseApplyHookForTest func(int)
-	// lx: SPEC 020 — true while the protocol layer holds this device down for
-	// idle-suspend. onPauseUpdated must not Up() a suspended device: a
-	// screen-off/on or network pause/wake cycle would otherwise resurrect it
-	// behind the protocol state machine's back (started=false, idleAsleep
-	// unchanged), making it unsuspendable until restart.
-	suspended atomic.Bool
-	quiesced  atomic.Bool // lx: SPEC 030 — the shutdown pre-pass was requested; endpoint_quiesce_lx.go
+	stateAccess    sync.Mutex
+	idle           atomic.Bool
+	// lx: SPEC 145/030 — the pause state the pause handler applied last, under
+	// stateAccess; tests wait on it.
+	networkPausedLx bool
 	// lx: SPEC 020 level 3 — the recipe for rebuilding the tun device after a
-	// Teardown released it (Device/netstack objects are one-shot: their Close
-	// closes channels and runs under a sync.Once). inet4/inet6 are the port
+	// Teardown released it (Device/stack objects are one-shot), or that a lazy
+	// endpoint (SPEC 097) builds on first dial. inet4/inet6 are the port
 	// addresses cached from the device so PortAddresses() never has to touch a
 	// possibly-nil tunDevice.
 	deviceOptions DeviceOptions
@@ -70,11 +58,15 @@ type Endpoint struct {
 	// lx: SPEC 020 — test seam standing in for a device.Up() failure, which needs
 	// a real bind to reproduce. Nil in production.
 	resumeErrHook func() error
+	// lx: SPEC 020 — the protocol layer's accounted wake (endpoint_suspended_lx.go).
+	wakeHookLx func()
 	// lx: SPEC 145 — session start for the per-peer status (peer_session_lx.go).
 	session peerSession
+	// lx: SPEC 030 — pre-passes requested (endpoint_quiesce_lx.go); tests only.
+	quiesceCount atomic.Uint32
 	// lx: issue #75 — guards the load and the store of tunDevice, returnDevice,
-	// device, allowedIPs and the cached port addresses; never held across a call
-	// on a device (endpoint_snapshot_lx.go).
+	// allowedIPs and the cached port addresses (device is upstream's atomic
+	// pointer); never held across a call on a device (endpoint_snapshot_lx.go).
 	deviceAccess sync.RWMutex
 }
 
@@ -127,7 +119,10 @@ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
 		if err != nil {
 			return nil, E.Cause(err, "decode public key for peer ", peerIndex)
 		}
-		peer.publicKeyHex = hex.EncodeToString(publicKeyBytes)
+		if len(publicKeyBytes) != device.NoisePublicKeySize {
+			return nil, E.New("invalid public key for peer ", peerIndex, ", required ", device.NoisePublicKeySize, " bytes, got ", len(publicKeyBytes))
+		}
+		peer.publicKey = device.NoisePublicKey(publicKeyBytes)
 		if rawPeer.PreSharedKey != "" {
 			preSharedKeyBytes, err := base64.StdEncoding.DecodeString(rawPeer.PreSharedKey)
 			if err != nil {
@@ -192,6 +187,16 @@ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
 		}
 	}
 	// lx:end awg
+	return &Endpoint{
+		options:        options,
+		peers:          peers,
+		ipcConf:        ipcConf,
+		allowedAddress: allowedAddresses,
+	}, nil
+}
+
+func (e *Endpoint) Initialize(memoryPressure func() tun.MemoryPressure) error {
+	options := e.options
 	deviceOptions := DeviceOptions{
 		Context:         options.Context,
 		Logger:          options.Logger,
@@ -203,57 +208,49 @@ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
 		UDPFiltering:    options.UDPFiltering,
 		UDPNATMax:       options.UDPNATMax,
 		InterfaceFinder: options.InterfaceFinder,
+		MemoryPressure:  memoryPressure,
 		CreateDialer:    options.CreateDialer,
 		Name:            options.Name,
 		MTU:             options.MTU,
 		Address:         options.Address,
-		AllowedAddress:  allowedAddresses,
+		AllowedAddress:  e.allowedAddress,
 	}
+	// lx: SPEC 020 level 3 / SPEC 097 — keep the recipe so a torn-down or lazy
+	// endpoint can build the device later; the port addresses are static config.
+	e.deviceOptions = deviceOptions
+	e.inet4Address, e.inet6Address = devicePortAddresses(deviceOptions)
 	// lx:begin lazy-build
 	if options.LazyDevice {
-		return newLazyEndpoint(options, peers, ipcConf, allowedAddresses, deviceOptions), nil
+		e.initializeLazy()
+		return nil
 	}
 	// lx:end lazy-build
 	tunDevice, err := NewDevice(deviceOptions)
 	if err != nil {
-		return nil, E.Cause(err, "create WireGuard device")
+		return E.Cause(err, "create WireGuard device")
 	}
-	return &Endpoint{
-		options:        options,
-		peers:          peers,
-		ipcConf:        ipcConf,
-		allowedAddress: allowedAddresses,
-		tunDevice:      tunDevice,
-		returnDevice:   &returnDeviceWrapper{Device: tunDevice},
-		// lx: SPEC 020 teardown — keep the recipe so a torn-down endpoint can be
-		// rebuilt in place (the tun device and its netstack are one-shot objects).
-		deviceOptions: deviceOptions,
-		inet4Address:  tunDevice.Inet4Address(),
-		inet6Address:  tunDevice.Inet6Address(),
-	}, nil
+	e.tunDevice = tunDevice
+	e.returnDevice = &returnDeviceWrapper{Device: tunDevice}
+	return nil
 }
 
 // lx:begin idle-suspend
 // Teardown releases EVERYTHING this endpoint holds — the wireguard device AND
-// the tun device with its gVisor netstack (~5.9 MB) — while keeping the recipe
+// the tun device with its network stack — while keeping the recipe
 // (options/peers/ipcConf) so Rebuild can bring it back. SPEC 020 level 3: the
 // tick calls it for an endpoint that has been asleep past lx.wg.idle.teardown.
 // Idempotent; the endpoint stays flagged suspended (only a dial rebuilds it).
 func (e *Endpoint) Teardown() {
-	e.suspended.Store(true)
-	// lx: SPEC 071 — same shutdown guard as Close: invalidate queued pause
-	// applications and release the device under pauseOpAccess.
-	e.pauseOpAccess.Lock()
-	e.pauseSeq.Add(1)
-	if e.device != nil {
-		e.device.Down()
-		e.device.Close()
-		e.storeDevice(nil) // issue #75
+	e.idle.Store(true)
+	// Release the device under stateAccess, the mutex the pause handler and
+	// SetIdle take, so neither can touch a device that is being shut down.
+	e.stateAccess.Lock()
+	if wgDevice := e.device.Swap(nil); wgDevice != nil {
+		wgDevice.Down()
+		wgDevice.Close()
 	}
 	e.resetSession() // lx: SPEC 145 — a rebuilt device counts from zero
-	// lx: SPEC 020 level 3 — a rebuilt device has not failed a resume.
-	e.resumeErr.Store(nil)
-	e.pauseOpAccess.Unlock()
+	e.stateAccess.Unlock()
 	e.closeTunDevice()
 	e.storeAllowedIPs(nil) // issue #75
 	if e.pauseCallback != nil {
@@ -270,6 +267,9 @@ func (e *Endpoint) Rebuild() error {
 	if e.loadTunDevice() != nil {
 		return nil // never torn down (or already rebuilt)
 	}
+	if e.returnDevice == nil {
+		return E.New("WireGuard endpoint is not initialized")
+	}
 	tunDevice, err := newDeviceFn(e.deviceOptions) // lx: SPEC 097 — counted in tests
 	if err != nil {
 		return E.Cause(err, "rebuild WireGuard device")
@@ -277,7 +277,7 @@ func (e *Endpoint) Rebuild() error {
 	// The fresh return-path wrapper inherits the attached L3 return path; the
 	// swap is exclusive with AttachReturn (issue #75, endpoint_snapshot_lx.go).
 	e.installTunDevice(tunDevice)
-	e.suspended.Store(false)
+	e.idle.Store(false)
 	return nil
 }
 
@@ -305,10 +305,6 @@ func (e *Endpoint) Start(postStart bool) error {
 		if e.options.ListenPort == 0 && len(e.peers) == 1 && e.peers[0].endpoint.IsValid() {
 			standardBind.SetSinglePeerMode()
 			e.connectStandardBind(standardBind) // lx: SPEC 160 — lx.wg.connected_socket
-		}
-		// lx: SPEC 158 part 2 — lx.wg.buffers.read_datagram_count
-		if err := e.tuneStandardBind(standardBind); err != nil {
-			return err
 		}
 		if egressEnabled {
 			egressPoolOptions := e.options.EgressPoolOptions
@@ -386,19 +382,11 @@ func (e *Endpoint) Start(postStart bool) error {
 			wgDevice.SetHandshakeBurstFunc(filter)
 		}
 	}
-	e.tunDevice.SetDevice(wgDevice)
 	domainPeers := make(map[device.NoisePublicKey]*peerConfig)
 	for peerIndex, peer := range e.peers {
-		if !peer.destination.IsDomain() {
-			continue
+		if peer.destination.IsDomain() {
+			domainPeers[peer.publicKey] = &e.peers[peerIndex]
 		}
-		var publicKey device.NoisePublicKey
-		err = publicKey.FromHex(peer.publicKeyHex)
-		if err != nil {
-			wgDevice.Close()
-			return E.Cause(err, "decode public key for peer ", peerIndex)
-		}
-		domainPeers[publicKey] = &e.peers[peerIndex]
 	}
 	if len(domainPeers) > 0 {
 		wgDevice.SetEndpointResolverFunc(func(publicKey device.NoisePublicKey) ([]conn.Endpoint, error) {
@@ -435,8 +423,16 @@ func (e *Endpoint) Start(postStart bool) error {
 		wgDevice.Close()
 		return E.Cause(err, "setup wireguard: \n", ipcConf.String())
 	}
-	e.storeDevice(wgDevice) // lx: issue #75
+	wgPeers := make([]*device.Peer, 0, len(e.peers))
+	for _, peer := range e.peers {
+		wgPeer, loaded := wgDevice.LookupActivePeer(peer.publicKey)
+		if loaded {
+			wgPeers = append(wgPeers, wgPeer)
+		}
+	}
+	e.tunDevice.SetDevice(wgDevice, wgPeers)
 	e.pause = service.FromContext[pause.Manager](e.options.Context)
+	e.device.Store(wgDevice)
 	if e.pause != nil {
 		e.pauseCallback = e.pause.RegisterCallback(e.onPauseUpdated)
 	}
@@ -448,9 +444,7 @@ func (e *Endpoint) DialContext(ctx context.Context, network string, destination 
 	if !destination.Addr.IsValid() {
 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
 	}
-	if err := e.resumeErr.Load(); err != nil {
-		return nil, err
-	}
+	e.resume()
 	return e.dialTunDevice(ctx, network, destination) // lx: SPEC 020 level 3 + issue #75 — nil-safe, one read of tunDevice; upstream: e.tunDevice.DialContext
 }
 
@@ -458,16 +452,50 @@ func (e *Endpoint) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	if !destination.Addr.IsValid() {
 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
 	}
-	if err := e.resumeErr.Load(); err != nil {
-		return nil, err
-	}
+	e.resume()
 	return e.listenTunDevice(ctx, destination) // lx: SPEC 020 level 3 + issue #75 — upstream: e.tunDevice.ListenPacket
 }
 
-func (e *Endpoint) upLocked() error {
-	err := e.device.Up()
-	e.resumeErr.Store(err)
-	return err
+func (e *Endpoint) SetIdle(idle bool) {
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	wgDevice := e.device.Load()
+	if wgDevice == nil {
+		return
+	}
+	if idle {
+		if !e.idle.Swap(true) {
+			wgDevice.Down()
+		}
+	} else {
+		e.resumeLocked(wgDevice)
+	}
+}
+
+func (e *Endpoint) resume() {
+	if !e.idle.Load() {
+		return
+	}
+	if e.wakeLx() { // lx: SPEC 020 — the protocol layer owns the sleep state
+		return
+	}
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	wgDevice := e.device.Load()
+	if wgDevice == nil {
+		return
+	}
+	e.resumeLocked(wgDevice)
+}
+
+func (e *Endpoint) resumeLocked(wgDevice *device.Device) {
+	if !e.idle.Load() {
+		return
+	}
+	if e.pause == nil || !e.pause.IsNetworkPaused() {
+		wgDevice.Up()
+	}
+	e.idle.Store(false)
 }
 
 func (e *Endpoint) Close() error {
@@ -479,18 +507,14 @@ func (e *Endpoint) Close() error {
 		e.egressPool.Close()
 		e.egressPool = nil
 	}
-	// lx: SPEC 071 — shut the device down under pauseOpAccess with the stamp
-	// bumped, so a queued pause application (now asynchronous) can never run
-	// against a device that is being closed. The synchronous callback got this
-	// guarantee implicitly from UnregisterCallback waiting out the in-flight
-	// emit; detaching the work moves the guarantee here.
-	e.pauseOpAccess.Lock()
-	defer e.pauseOpAccess.Unlock()
-	e.pauseSeq.Add(1)
-	if e.device != nil {
-		e.device.Down()
-		e.device.Close()
-		e.storeDevice(nil) // lx: issue #75
+	e.stateAccess.Lock()
+	wgDevice := e.device.Swap(nil)
+	if wgDevice != nil {
+		wgDevice.Down()
+		wgDevice.Close()
+	}
+	e.stateAccess.Unlock()
+	if wgDevice != nil {
 		return nil
 	}
 	return e.closeTunDevice() // lx: SPEC 020 level 3 — see endpoint_close_lx.go
@@ -507,8 +531,10 @@ func (e *Endpoint) Close() error {
 // per-endpoint heap / GC-scan holder, ~8 MB per recv-worker). The trade-off is
 // that Down zeroes the crypto session, so Resume pays a fresh handshake.
 func (e *Endpoint) Suspend() {
-	e.suspended.Store(true)
-	if wgDevice := e.loadDevice(); wgDevice != nil { // issue #75
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	e.idle.Store(true)
+	if wgDevice := e.device.Load(); wgDevice != nil {
 		wgDevice.Down()
 		e.markSessionDown() // lx: SPEC 145
 	}
@@ -526,29 +552,24 @@ func (e *Endpoint) Suspend() {
 // leave the endpoint marked live over a device that is down — silently
 // black-holing every packet routed through it, with no path back up.
 func (e *Endpoint) Resume() error {
-	e.suspended.Store(false)
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	e.idle.Store(false)
 	if e.resumeErrHook != nil { // tests only: stand in for a device.Up() failure
 		return e.resumeErrHook()
 	}
-	if wgDevice := e.loadDevice(); wgDevice != nil { // issue #75
-		e.markSessionUp() // lx: SPEC 145
-		err := wgDevice.Up()
-		// lx: SPEC 020 — a woken device clears a failed network resume. The
-		// result is recorded under pauseOpAccess, like every other writer: a
-		// network-change resume failing in parallel holds the lock across its
-		// own Up(), so its stale error cannot land after this one.
-		e.pauseOpAccess.Lock()
-		e.resumeErr.Store(err)
-		e.pauseOpAccess.Unlock()
-		return err
+	wgDevice := e.device.Load()
+	if wgDevice == nil || e.pause != nil && e.pause.IsNetworkPaused() { // lx: as upstream resumeLocked
+		return nil
 	}
-	return nil
+	e.markSessionUp() // lx: SPEC 145
+	return wgDevice.Up()
 }
 
-// ActiveTCPFlows reports the number of ESTABLISHED TCP connections inside the
-// device's gVisor stack (0 for the system-interface device, which has no
-// stack). lx: SPEC 020 — precise, keepalive-immune "live flows" gate for the
-// idle tick.
+// ActiveTCPFlows reports the number of TCP connections dialed through the
+// device's userspace stack and not closed yet (0 for the system-interface
+// device, which has no such count). lx: SPEC 020 — precise, keepalive-immune
+// "live flows" gate for the idle tick.
 func (e *Endpoint) ActiveTCPFlows() uint64 {
 	if counter, ok := e.loadTunDevice().(interface{ CurrentEstablished() uint64 }); ok { // issue #75
 		return counter.CurrentEstablished()
@@ -565,7 +586,7 @@ func (e *Endpoint) ActiveTCPFlows() uint64 {
 // suspend candidates (unreachable + dial-idle), so the IpcGet string round-trip
 // is off the hot path. Returns 0 for a nil device.
 func (e *Endpoint) TransferTotals() uint64 {
-	dev := e.loadDevice() // issue #75
+	dev := e.device.Load()
 	if dev == nil {
 		return 0
 	}
@@ -599,95 +620,57 @@ func (e *Endpoint) Lookup(address netip.Addr) *device.Peer {
 }
 
 func (e *Endpoint) BindUpdate() error {
-	// lx: SPEC 071 — pauseOpAccess stands in for upstream's stateAccess.
-	e.pauseOpAccess.Lock()
-	defer e.pauseOpAccess.Unlock()
-	wgDevice := e.loadDevice() // lx: issue #75 — one snapshot; upstream reads e.device twice
-	if wgDevice == nil || e.pause != nil && e.pause.IsNetworkPaused() {
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	wgDevice := e.device.Load()
+	if wgDevice == nil || e.idle.Load() || e.pause != nil && e.pause.IsNetworkPaused() {
 		return nil
-	}
-	// lx: SPEC 020/030 — a suspended or quiescing device is not brought up here;
-	// its owner wakes it (Resume) or keeps it down.
-	if e.resumeErr.Load() != nil && !e.suspended.Load() && !e.quiesced.Load() {
-		return e.upLocked()
 	}
 	return wgDevice.BindUpdate()
 }
 
 // lx: SPEC 041 v2 — wake-nudge passthrough: rebind the device's socket now if
 // its session is provably dead (see device.RebindIfSessionStale). Nil-safe
-// over a torn-down endpoint (SPEC 020 level 3 releases the device).
+// over a torn-down endpoint (SPEC 020 level 3 releases the device). Like
+// BindUpdate it leaves an idle or paused device alone.
 func (e *Endpoint) RebindIfSessionStale() bool {
-	wgDevice := e.loadDevice() // issue #75
-	if wgDevice == nil {
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	wgDevice := e.device.Load()
+	if wgDevice == nil || e.idle.Load() || e.pause != nil && e.pause.IsNetworkPaused() {
 		return false
 	}
 	return wgDevice.RebindIfSessionStale()
 }
 
 func (e *Endpoint) onPauseUpdated(event int) {
-	// lx: SPEC 071 — the pause manager invokes callbacks while still holding
-	// its own lock (sing service/pause), and Down()/Up() can block on device
-	// mutexes for as long as a bind close takes (field dump: 54 minutes behind
-	// a dead-detour dial). Blocking here therefore freezes pause/wake/network
-	// delivery for the whole process. Detach: apply asynchronously with
-	// latest-event-wins — pauseSeq stamps the event, and only the goroutine
-	// carrying the newest stamp applies under pauseOpAccess, so out-of-order
-	// scheduling cannot park the device in a stale state and a burst of
-	// pause/wake flips coalesces to its final state.
-	seq := e.pauseSeq.Add(1)
-	go func() {
-		e.pauseOpAccess.Lock()
-		defer e.pauseOpAccess.Unlock()
-		if e.pauseSeq.Load() != seq {
-			return // superseded by a newer event (or invalidated by Close/Teardown)
-		}
-		e.applyPauseEvent(event)
-	}()
-}
-
-// applyPauseEvent is the former synchronous body of onPauseUpdated. Runs only
-// under pauseOpAccess (lx: SPEC 071).
-func (e *Endpoint) applyPauseEvent(event int) {
-	if e.pauseApplyHookForTest != nil {
-		e.pauseApplyHookForTest(event)
-		return
-	}
-	// lx: SPEC 020 level 3 — a torn-down endpoint has no device at all; the
-	// callback is unregistered by Teardown, but a pause event already in flight
-	// must not nil-deref.
-	if e.device == nil {
-		return
-	}
 	switch event {
 	case pause.EventNetworkPause, pause.EventNetworkWake:
-		// upstream cc022098f: apply the current pause state, not the event, so
-		// a pause and a wake that race each other settle on the latest state.
-		if e.pause.IsNetworkPaused() {
-			e.device.Down()
-			e.markSessionDown() // lx: SPEC 145
-		} else {
-			// lx: SPEC 020/007 — a suspended device (idle-suspend or AWG guard)
-			// stays down through pause/wake cycles; the owning state machine
-			// wakes it (resumeOnDial) or keeps it down (guard) on its own terms.
-			if e.suspended.Load() {
-				return
-			}
-			// lx: SPEC 030 — the box is closing: a wake after QuiesceForShutdown
-			// must not reopen the socket the pre-pass released.
-			if e.quiesced.Load() {
-				return
-			}
-			e.markSessionUp() // lx: SPEC 145
-			e.upLocked()
-		}
+		go e.updateNetworkPause(event == pause.EventNetworkPause)
+	}
+}
+
+func (e *Endpoint) updateNetworkPause(paused bool) {
+	e.stateAccess.Lock()
+	defer e.stateAccess.Unlock()
+	wgDevice := e.device.Load()
+	if wgDevice == nil || paused != e.pause.IsNetworkPaused() {
+		return
+	}
+	e.networkPausedLx = paused // lx: SPEC 145/030
+	if paused {
+		wgDevice.Down()
+		e.markSessionDown() // lx: SPEC 145
+	} else if !e.idle.Load() && !e.quiescedLx() { // lx: SPEC 030 — upstream: !e.idle.Load()
+		e.markSessionUp() // lx: SPEC 145
+		wgDevice.Up()
 	}
 }
 
 type peerConfig struct {
 	destination     M.Socksaddr
 	endpoint        netip.AddrPort
-	publicKeyHex    string
+	publicKey       device.NoisePublicKey
 	preSharedKeyHex string
 	allowedIPs      []netip.Prefix
 	keepalive       string // lx: awg — canonical spec, "" = off
@@ -696,7 +679,7 @@ type peerConfig struct {
 
 func (c peerConfig) GenerateIpcLines() string {
 	var ipcLines strings.Builder
-	ipcLines.WriteString("\npublic_key=" + c.publicKeyHex)
+	ipcLines.WriteString("\npublic_key=" + hex.EncodeToString(c.publicKey[:]))
 	if c.endpoint.IsValid() {
 		ipcLines.WriteString("\nendpoint=" + c.endpoint.String())
 	}

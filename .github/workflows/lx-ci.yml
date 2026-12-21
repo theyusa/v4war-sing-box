@@ -23,10 +23,10 @@ name: lx-ci
 on:
   push:
     branches: [lx, 'lx-*']
-    paths-ignore: [ '**.md', 'docs/**', 'SPECS/**', 'LICENSE', '.gitignore' ]
+    paths-ignore: [ '**.md', 'docs/**', 'docs-lx/arch-map/**', 'SPECS/**', 'LICENSE', '.gitignore' ]
   pull_request:
     branches: [lx, 'lx-*']
-    paths-ignore: [ '**.md', 'docs/**', 'SPECS/**', 'LICENSE', '.gitignore' ]
+    paths-ignore: [ '**.md', 'docs/**', 'docs-lx/arch-map/**', 'SPECS/**', 'LICENSE', '.gitignore' ]
   workflow_dispatch:
 
 permissions:
@@ -41,11 +41,12 @@ env:
   # (irrelevant to a VPN client), + with_purego for the CGO-free cross matrix. The two
   # lx features (with_xhttp/with_awg) toggle on top. Mirrors Makefile.lx LX_TAGS minus
   # the features. -checklinkname=0 is supplied by LX_LDFLAGS (jobs build via Makefile.lx).
-  # with_openvpn/with_openconnect: client protocols enabled 2026-08-05 (owner decision).
+  # with_openvpn/with_openconnect: client protocols enabled 2026-08-05 (owner decision);
+  # with_ikev2 (upstream 1.15.0-beta.1, added with the sync of 2026-12-12) alongside.
   # Each gates one package carrying client AND server behind the same tag upstream.
   # with_tailscale: desktop + router binaries since 2026-09-04 (owner decision); the
-  # Android AAR carries it too since 2026-09-14 (build_libbox, lx:tailscale, + ts_omit_*).
-  BASE_TAGS: with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,http2legacy,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_tailscale
+  # Android AAR carries it too since 2026-09-14 (Makefile.lx LX_FFI_TAGS_ADD over ffi.json, + ts_omit_*).
+  BASE_TAGS: with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_ikev2,with_tailscale
 
 jobs:
   # ---- Cheap (runs on every push / PR) -------------------------------------
@@ -148,8 +149,9 @@ jobs:
           (cd lxd && sudo "$RUNNER_TEMP/lxd.test" -test.count=1 -test.v -test.run 'Root|Taildrop|Trust|DaemonDirs')
           (cd protocol/tailscale && sudo "$RUNNER_TEMP/tailscale.test" -test.count=1 -test.v -test.run 'Taildrop')
 
-      - name: go test (HTTP outbound, race)
-        run: go test -race -count=1 ./protocol/http/
+      # with_quic compiles the HTTP/3 CONNECT tests (SPEC 161).
+      - name: go test (HTTP outbound and proxy server, race)
+        run: go test -race -count=1 -tags with_quic ./protocol/http/ ./transport/http/
 
       # StartConnectionTest (SPEC 139): the trace holder, the handler, the
       # libbox client and every package that carries a `// lx: SPEC 139` stage
@@ -163,16 +165,22 @@ jobs:
       # route rides along for the SPEC 167 rule-match counters, whose real half
       # is behind with_lx_command (the route step below runs the stub half), and
       # protocol/tun for the auto_redirect queue's mark (SPEC 167 П3а).
+      # route/rule and lx-test/hostingress: connections from a tunnel to the device
+      # ask route.rules (SPEC 188), over WireGuard, OpenVPN, IKEv2 and MASQUE.
+      # log: the line as an object for a platform receiver (SPEC 192), its daemon and
+      # libbox halves run in the same step.
+      # experimental/clashapi: the delay probes in the core context (issue #96).
       - name: go test (SPEC 139 connection test, race)
         run: |
           go test -race -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
-            ./common/lxtrace/ ./common/lxdatagram/ ./common/stun/ ./common/dialer/ ./daemon/ ./experimental/libbox/ ./route/ \
+            ./common/lxtrace/ ./common/refusal/ ./common/lxdatagram/ ./common/stun/ ./common/dialer/ ./daemon/ ./experimental/libbox/ ./route/ \
             ./dns/ ./dns/transport/ ./dns/transport/fakeip/ ./dns/transport/quic/ ./dns/transport/group/ ./protocol/dns/ ./service/resolved/ ./protocol/group/ ./protocol/chain/ \
-            ./common/trafficcontrol/ ./common/urltest/ ./protocol/tun/ \
+            ./common/trafficcontrol/ ./common/urltest/ ./protocol/tun/ ./log/ ./experimental/clashapi/ \
             ./common/lxhandshake/ ./protocol/socks/ ./transport/v2rayhttpupgrade/ \
-            ./protocol/masque/... ./protocol/hysteria2/ ./protocol/tuic/ ./transport/v2rayxhttp/ ./lx-test/conntest/
+            ./protocol/masque/... ./transport/masque/... ./protocol/hysteria2/ ./protocol/tuic/ ./transport/v2rayxhttp/ ./lx-test/conntest/ \
+            ./route/rule/ ./lx-test/hostingress/
           go test -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command" \
@@ -201,12 +209,13 @@ jobs:
       # openvpn: the lx normalisation of inline material (SPEC 185). Without
       # this step an upstream merge that rewrites materialSource could drop
       # the `lx:` block and CI would stay green. The whole package runs.
+      # openconnect rides along for the session facts of lx.fast_fail (SPEC 187).
       - name: go test (openvpn)
         run: |
           go test -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS}" \
-            ./protocol/openvpn/
+            ./protocol/openvpn/ ./protocol/openconnect/
 
       # impair test outbound (SPEC 164, FEATURE 020): the link model on a fake
       # clock and the loopback integration tests (rate, delay, loss, outages,
@@ -262,7 +271,7 @@ jobs:
           go test -race -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_awg,with_lx_idle_suspend" \
-            ./transport/wireguard/ ./protocol/wireguard/ ./route/ \
+            ./transport/wireguard/ ./protocol/wireguard/ ./transport/device/ ./route/ \
             ./adapter/endpoint/ ./common/lxclosewatch/ ./experimental/cachefile/ \
             ./service/oomkiller/ ./common/lxmemory/
           go test -count=1 \
@@ -289,13 +298,39 @@ jobs:
         working-directory: submodules/sing-tun
         run: go test -race -count=1 -v -run 'TestSystemAcceptLoop|TestRPFilterLog' .
 
+      # SPEC 186: the idle limit of a half-closed spliced connection of the go
+      # stack. The tests open a kernel TUN, so they run as root (`-exec sudo`,
+      # as the fork's upstream suite does), in a step of their own. A renamed
+      # or skipped test must not pass silently: the step counts the PASS lines.
+      - name: go test (sing-tun fork, SPEC 186 splice half-close, root, race)
+        working-directory: submodules/sing-tun
+        run: |
+          expected=10
+          status=0
+          go test -race -count=1 -v -exec sudo -run 'TestGoSpliceHalfClose|TestGoHalfCloseRouteParity' . > "$RUNNER_TEMP/spec186.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/spec186.log"
+          passed=$(grep -c '^--- PASS' "$RUNNER_TEMP/spec186.log" || true)
+          echo "SPEC 186: $passed of $expected tests passed, go test exit status $status"
+          if [ "$status" -ne 0 ] || [ "$passed" -lt "$expected" ]; then
+            exit 1
+          fi
+
       # The wireguard-go fork is a module of its own too. Its device package
-      # carries the AWG classifier and the handshake recovery (SPEC 041); a
-      # regression there drops handshakes silently. The whole package runs: it is our
+      # carries the AWG classifier and the hybrid (post-quantum) handshake
+      # recognition that Tailscale between two nodes depends on; a regression
+      # there drops handshakes silently. The whole package runs: it is our
       # fork, and the suite takes seconds.
       - name: go test (wireguard-go fork, device, race)
         working-directory: submodules/wireguard-go
         run: go test -race -count=1 -v ./device/
+
+      # The sing-quic fork is a module of its own as well. SPEC 193, issue #97:
+      # the hysteria2, tuic and hysteria clients must hand received datagrams to
+      # the session queue in QUIC receive order, and a full queue must drop
+      # without holding up another session. Only the lx tests run.
+      - name: go test (sing-quic fork, SPEC 193 datagram order, race)
+        working-directory: submodules/sing-quic
+        run: go test -race -count=1 -v -run 'TestClientReceive' ./hysteria2/ ./tuic/ ./hysteria/
 
   # SPEC 103 §4.2 p. 9: the Windows service code runs its tests on Windows —
   # the handler, the command line round trip, the file-level half of the
@@ -435,8 +470,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Android libbox AAR: prove libbox builds with the lx features (gomobile).
-  # build_libbox bakes with_xhttp+with_awg into both AAR variants (see its lx: block).
+  # Android libbox AAR: prove libbox builds with the lx features (sing-ffi since
+  # 1.15.0-beta.3; Makefile.lx lx-libbox applies the lx tags to ffi.json).
   # On a release tag this is covered by lx-release.yml (both AARs published).
   android:
     if: github.event_name == 'workflow_dispatch'
@@ -464,10 +499,7 @@ jobs:
       - name: Setup OpenJDK 17
         run: sudo apt-get update && sudo apt-get install -y openjdk-17-jdk-headless
       - name: Build libbox.aar + libbox-legacy.aar
-        run: |
-          make lib_install
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          make lib_android
+        run: make -f Makefile.lx lx-libbox LX_FFI_PLATFORM=android LX_FFI_OUT=build/ffi
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -475,8 +507,8 @@ jobs:
         with:
           name: libbox-aar
           path: |
-            libbox.aar
-            libbox-legacy.aar
+            build/ffi/libbox.aar
+            build/ffi/libbox-legacy.aar
           if-no-files-found: error
           retention-days: 7
 

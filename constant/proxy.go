@@ -26,13 +26,18 @@ const (
 	TypeVLESS              = "vless"
 	TypeTUIC               = "tuic"
 	TypeHysteria2          = "hysteria2"
-	TypeMASQUE             = "masque"
+	TypeIKEv2Client        = "ikev2-client"
+	TypeIKEv2Server        = "ikev2-server"
+	TypeSSTPClient         = "sstp-client"
+	TypeSSTPServer         = "sstp-server"
 	TypeOpenConnect        = "openconnect"
 	TypeOpenVPNClient      = "openvpn-client"
 	TypeOpenVPNServer      = "openvpn-server"
-	TypeIKEv2Client        = "ikev2-client"
-	TypeIKEv2Server        = "ikev2-server"
+	TypeMASQUE             = "masque" // lx: the fork's own MASQUE outbound, next to masque-client
+	TypeMASQUEClient       = "masque-client"
+	TypeMASQUEServer       = "masque-server"
 	TypeTailscale          = "tailscale"
+	TypeTailcat            = "tailcat"
 	TypeCloudflared        = "cloudflared"
 	TypeDERP               = "derp"
 	TypeResolved           = "resolved"
@@ -68,15 +73,19 @@ const (
 
 // lx: SPEC 019 — balancer.sticky_hash key components.
 const (
-	URLTestStickyProcess  = "process"
-	URLTestStickyDomain   = "domain"
-	URLTestStickySourceIP = "source_ip"
-	URLTestStickyDestIP   = "dest_ip"
-	URLTestStickyDestPort = "dest_port"
+	URLTestStickyProcess    = "process"
+	URLTestStickyDomain     = "domain"
+	URLTestStickyBaseDomain = "base_domain"
+	URLTestStickySourceIP   = "source_ip"
+	URLTestStickyDestIP     = "dest_ip"
+	URLTestStickyDestPort   = "dest_port"
+	// URLTestStickyChain joins components into a chain within one element of the list:
+	// the element takes the first non-empty value, left to right.
+	URLTestStickyChain = "|"
 	// URLTestStickyNone explicitly disables stickiness: sticky_hash: ["none"]. A bare [] cannot
 	// be used because the config decoder (badjson.UnmarshallExcludedContext) re-marshals the
 	// struct and collapses an empty array to nil, which is indistinguishable from "omitted" —
-	// so an explicit sentinel is required. Omitted → default [process, domain].
+	// so an explicit sentinel is required. Omitted → the default list (newBalancer).
 	URLTestStickyNone = "none"
 )
 
@@ -133,22 +142,32 @@ func ProxyDisplayName(proxyType string) string {
 		return "TUIC"
 	case TypeHysteria2:
 		return "Hysteria2"
-	case TypeMASQUE:
-		return "MASQUE"
 	case TypeAnyTLS:
 		return "AnyTLS"
-	case TypeOpenConnect:
-		return "OpenConnect"
-	case TypeOpenVPNClient:
-		return "OpenVPN Client"
-	case TypeOpenVPNServer:
-		return "OpenVPN Server"
 	case TypeIKEv2Client:
-		return "IKEv2 Client"
+		return VPNIKEv2 + " Client"
 	case TypeIKEv2Server:
-		return "IKEv2 Server"
+		return VPNIKEv2 + " Server"
+	case TypeSSTPClient:
+		return VPNSSTP + " Client"
+	case TypeSSTPServer:
+		return VPNSSTP + " Server"
+	case TypeOpenConnect:
+		return VPNOpenConnect
+	case TypeOpenVPNClient:
+		return VPNOpenVPN + " Client"
+	case TypeOpenVPNServer:
+		return VPNOpenVPN + " Server"
+	case TypeMASQUE: // lx
+		return "MASQUE"
+	case TypeMASQUEClient:
+		return "MASQUE Client"
+	case TypeMASQUEServer:
+		return "MASQUE Server"
 	case TypeTailscale:
 		return "Tailscale"
+	case TypeTailcat:
+		return "Tailcat"
 	case TypeCloudflared:
 		return "Cloudflared"
 	case TypeSelector:

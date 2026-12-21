@@ -18,11 +18,13 @@ import (
 // GetRunningConfig snapshot as strings to tell "config changed". Defaults and
 // empty blocks in the root `lx` block must not make the two differ.
 func TestFormatConfigMatchesRunningConfig_LX(t *testing.T) {
+	// On the 1.15 line send_by_mtu defaults to false (upstream's read path),
+	// so false is the value that canonicalization drops.
 	const content = `{
   "lx": {
     "wg": {
       "idle": {},
-      "buffers": {"read_datagram_count": 128, "send_by_mtu": true}
+      "buffers": {"read_datagram_count": 128, "send_by_mtu": false}
     },
     "masque": {},
     "trusttunnel": {},
@@ -46,12 +48,12 @@ func TestFormatConfigMatchesRunningConfig_LX(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if formatted.Value != snapshot {
-		t.Fatalf("FormatConfig differs from the running-config snapshot\nformat:\n%s\nsnapshot:\n%s", formatted.Value, snapshot)
+	if formatted != snapshot {
+		t.Fatalf("FormatConfig differs from the running-config snapshot\nformat:\n%s\nsnapshot:\n%s", formatted, snapshot)
 	}
 	for _, dropped := range []string{"sni_mismatch", "read_datagram_count", "send_by_mtu", "masque", "trusttunnel"} {
-		if strings.Contains(formatted.Value, dropped) {
-			t.Fatalf("%s survived canonicalization:\n%s", dropped, formatted.Value)
+		if strings.Contains(formatted, dropped) {
+			t.Fatalf("%s survived canonicalization:\n%s", dropped, formatted)
 		}
 	}
 }

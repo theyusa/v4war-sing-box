@@ -20,27 +20,35 @@ the upstream workflows. This is the condition for cheap merges.
 
 ### Build tags
 
-`LX_TAGS` is the upstream feature set minus what is irrelevant to the client
-(`with_ccm`/`with_ocm`, `with_acme`) plus `with_purego`
-and our features:
+`LX_TAGS` (`make -f Makefile.lx lx-print-tags` is the source of truth) is the
+upstream default tag set plus `with_naive_outbound` with `with_purego` and our
+features:
 
 ```
-with_gvisor, with_quic, with_dhcp, with_wireguard, with_utls, with_clash_api,
+with_quic, with_dhcp, with_wireguard, with_utls, with_clash_api,
 with_naive_outbound, with_purego, badlinkname, tfogo_checklinkname0,
-with_xhttp, with_awg, with_lx_command, with_lxd, with_openvpn, with_openconnect,
-with_lx_chain, with_tailscale, with_trusttunnel, with_lx_impair
+with_xhttp, with_awg, with_lx_command, with_lxd, with_openvpn,
+with_openconnect, with_ikev2, with_lx_chain, with_tailscale,
+with_trusttunnel, with_acme, with_ccm, with_ocm, with_cloudflared,
+with_usbip, with_lx_impair
 ```
+
+Since upstream 1.15 there is no `with_gvisor` tag: all tunnels (WireGuard/AWG, Tailscale,
+OpenVPN, OpenConnect, IKEv2) run on sing-tun's own TCP/IP stack (`tun.Go`),
+the fork submodule `submodules/gvisor` ([048](../../TASKS/048-GVISOR_HANDSHAKE_NIL_CRASH/SPEC.md))
+is removed. There are three fork submodules: `wireguard-go`, `sing-tun`, `utls`.
 
 ⚠️ **The two tag sets differ on purpose.** `with_clash_api` stays
 in desktop/CLI (external dashboards use the Clash REST API) and is removed **only
-from the AAR** — see [OBSERVABILITY](../006-OBSERVABILITY/FEATURE.md).
+from the AAR**; `with_usbip` is removed from the AAR as well (server-side USB/IP, it does not occur in client
+configs) — see [OBSERVABILITY](../006-OBSERVABILITY/FEATURE.md).
 
 ⚠️ `with_purego` and `badlinkname` require `-checklinkname=0` in `LX_LDFLAGS`,
 otherwise linking fails.
 
 ### Go version
 
-⚠️ **The toolchain version is in `go.version` at the root** (`go1.26.11`); it is the single
+⚠️ **The toolchain version is in `go.version` at the root** (`go1.27.5`); it is the single
 source of truth: all `setup-go` steps in `lx-*.yml` read it
 (see [049](../../TASKS/049-GO_TOOLCHAIN_PIN_FILE/SPEC.md)). Outside, F-Droid reads
 the same file when building the AAR from source.

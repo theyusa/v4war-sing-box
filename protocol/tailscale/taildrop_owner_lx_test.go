@@ -1,4 +1,4 @@
-//go:build with_gvisor && unix
+//go:build with_tailscale && unix
 
 package tailscale
 

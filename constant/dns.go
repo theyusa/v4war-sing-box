@@ -28,9 +28,10 @@ const (
 	DNSTypeDHCP        = "dhcp"
 	DNSTypeMDNS        = "mdns"
 	DNSTypeTailscale   = "tailscale"
+	DNSTypeIKEv2       = "ikev2"
+	DNSTypeSSTP        = "sstp"
 	DNSTypeOpenConnect = "openconnect"
 	DNSTypeOpenVPN     = "openvpn"
-	DNSTypeIKEv2       = "ikev2"
 	DNSTypeAdblock     = "adblock"
 	// lx:begin dns-group
 	DNSTypeGroup = "group"

@@ -104,7 +104,7 @@ func TestStartIdleSuspend_stubWarnsOnLXWGIdleKeys(t *testing.T) {
 		`{"lx":{"wg":{"buffers":{"read_datagram_count":8,"send_by_mtu":false}}}}`,
 		`{"lx":{"wg":{"connected_socket":true}}}`,
 		`{"lx":{"wg":{"buffers":{"read_datagram_count":1},"connected_socket":true}}}`,
-		`{"lx":{"masque":{"idle_timeout":"5m"}}}`,
+		`{"lx":{"trusttunnel":{"idle_timeout":"5m"}}}`,
 	} {
 		r := routerFromConfig(t, content)
 		recorder := recordWarns(r)

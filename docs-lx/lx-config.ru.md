@@ -7,6 +7,7 @@
 > своей логикой — отдельный документ с примерами: [lx-urltest](lx-urltest.ru.md),
 > [lx-dns-group](lx-dns-group.ru.md), [lx-chain](lx-chain.ru.md), [lx-block](lx-block.ru.md),
 > [lx-sniff](lx-sniff.ru.md), [lx-energy](lx-energy.ru.md), [lx-observability](lx-observability.ru.md), [lx-impair](lx-impair.ru.md);
+> как соединение проходит через ядро — два прохода правил, сниффинг, `lx.fast_fail` — в [lx-connection-path](lx-connection-path.ru.md);
 > [protocols-transports](protocols-transports.ru.md) — каждое поле, тип, дефолт, текст ошибки;
 > [xray-protocols-explained](xray-protocols-explained.ru.md), [amneziawg-explained](amneziawg-explained.ru.md) и [masque-explained](masque-explained.ru.md) —
 > как устроено, почему, как сделано у нас и чем отличается от ванили.
@@ -42,10 +43,11 @@
 |------|-----------|---------------------|----------|
 | **XHTTP** транспорт (совместим с Xray) | `with_xhttp` | `transport.type: "xhttp"` на VLESS / VMess / Trojan outbound | desktop + mobile |
 | **AmneziaWG 2.0/3.x** (AWG2, AWG3) | `with_awg` | доп. поля на `wireguard` endpoint | desktop + mobile |
-| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic`+`with_gvisor` | `outbounds[].type: "masque"` | desktop + mobile |
+| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` | `outbounds[].type: "masque"` | desktop + mobile |
+| **Слой WARP для `masque-client`** (endpoint апстрима 1.15, SPEC 110) | `with_quic` для HTTP/3 | `endpoints[].type: "masque-client"` + `profile`, `private_key`, `public_key` — [§4](#endpoint-masque-client--слой-warp-spec-110) | desktop + mobile |
 | **TrustTunnel** outbound и inbound | `with_trusttunnel` (+ `with_quic` для HTTP/3) | `outbounds[].type` / `inbounds[].type: "trusttunnel"`; поля — [protocols-transports.ru.md §6](protocols-transports.ru.md#6-trusttunnel-outbound-и-inbound), глобальный `lx.trusttunnel.idle_timeout` — [lx-block.ru.md](lx-block.ru.md#lxtrusttunnel--trusttunnel-outboundы) | desktop + mobile |
 | **Idle-suspend** | `with_lx_idle_suspend` | `lx.wg.idle.suspend` (+ `suspend_reachable`, `teardown`) | только mobile (AAR) |
-| **Корневой блок `lx`** | — (разбирается всегда) | `lx.wg`, `lx.masque`, `lx.trusttunnel`, `lx.detour`, `lx.sniff_guard` — глобальные ручки форка, [lx-block.ru.md](lx-block.ru.md) | desktop + mobile |
+| **Корневой блок `lx`** | — (разбирается всегда) | `lx.wg`, `lx.masque`, `lx.trusttunnel`, `lx.detour`, `lx.sniff_guard`, `lx.fast_fail` — глобальные ручки форка, [lx-block.ru.md](lx-block.ru.md) | desktop + mobile |
 | **Группа DNS-серверов** | — (всегда в сборке) | `dns.servers[].type: "group"` | desktop + mobile |
 | **VLESS `encryption`** | — (всегда в сборке) | `encryption` на `vless`-outbound | desktop + mobile |
 | **Демон `lxd`** | `with_lxd` | не ключ конфига — подкоманда `sing-box lxd` + `<state-dir>/daemon.json`; см. [lxd-daemon.ru.md](lxd-daemon.ru.md) | desktop / сервер (не Win7, не AAR) |
@@ -62,6 +64,10 @@ desktop `LX_TAGS`. Он усыпляет простаивающие WireGuard/Am
 приёмные буферы: на устройстве 8 усыплённых эндпоинтов освободили 134 МБ. Ключи `lx.wg.idle` и
 отказ десктоп-бинаря на них — в [lx-block.ru.md](lx-block.ru.md#lxwg--endpointы-wireguard--amneziawg), энергомодель и
 рекомендованный мобильный конфиг — в [lx-energy.ru.md](lx-energy.ru.md).
+
+Апстримный ключ `on_demand` (1.15) у WireGuard-endpoint'а сочетается с `lx.wg`: такой узел засыпает
+сразу, как на него пропала ссылка в маршрутизации, остальные — по порогам `lx.wg`. Состояние узла
+(`asleep`, выключен вручную) одно для обоих механизмов.
 
 > ⚠️ Все ключи/UUID ниже — заглушки. Никогда не коммитьте реальные приватные ключи / pre-shared-ключи в репозиторий.
 
@@ -87,9 +93,9 @@ XHTTP — транспорт Xray (`splithttp`/`xhttp`): прокси идёт �
 | Ключ | По умолчанию | Что задаёт |
 |------|--------------|------------|
 | `mode` | `auto` | `auto` (`stream-one` на REALITY, иначе `packet-up`), `packet-up`, `stream-up`, `stream-one` |
-| `host` | SNI или адрес сервера | заголовок `Host` |
+| `host` | `Host` из `headers`, иначе SNI или адрес сервера | заголовок `Host` |
 | `path` | `""` | префикс пути; id сессии и номер пакета дописываются сегментами |
-| `headers` | — | дополнительные заголовки на каждом запросе |
+| `headers` | — | дополнительные заголовки на каждом запросе; регистр букв в именах не важен |
 | `x_padding_bytes` | `"100-1000"` | длина паддинга в байтах, `"min-max"` или число |
 | `no_grpc_header` | `false` | не слать `Content-Type: application/grpc` в `stream-one` и `stream-up` |
 | `session_placement` | `path` | где id сессии: `path`, `query`, `header`, `cookie` |
@@ -201,7 +207,7 @@ Upstream `urltest` всегда выбирает узел с наименьше�
 | `tolerance` | `50` | в `fastest`: порог переключения в мс или `false` — держаться за узел до отказа; `true` — ошибка старта; вне `fastest` не используется (предупреждение при старте) |
 | `balancer.pool` | `3` | сколько узлов в пуле `balancer`; блок `balancer` допустим только при `mode: balancer` |
 | `balancer.pool_tolerance` | `0` | `0` — пул из живых узлов без сравнения задержек; `> 0` — самые быстрые, замена при выигрыше больше чем на столько мс |
-| `balancer.sticky_hash` | `["process","domain"]` | из чего ключ привязки потока к узлу: `process`, `domain`, `source_ip`, `dest_ip`, `dest_port`; `["none"]` отключает |
+| `balancer.sticky_hash` | `["process\|source_ip", "base_domain\|process\|dest_ip"]` | из чего ключ привязки потока к узлу: `process`, `domain`, `base_domain`, `source_ip`, `dest_ip`, `dest_port`; `\|` собирает цепочку, берётся первый непустой; `["none"]` отключает |
 
 ```jsonc
 {
@@ -258,7 +264,8 @@ IP-пакеты идут поверх HTTP/3 или HTTP/2, а ядро подн
 WireGuard-endpoint'а. Ключи берутся готовыми из конфига: устройство в WARP регистрирует клиент.
 SNI по умолчанию — `www.cloudflare.com`, сервер проверяется по закреплённому `public_key`.
 `vhttp: auto` пробует HTTP/3 и через 3 с без ответа переходит на HTTP/2. Нужен блок `dns` верхнего
-уровня и теги `with_quic` и `with_gvisor` (оба есть в `LX_TAGS`).
+уровня и тег `with_quic` (есть в `LX_TAGS`). На линии 1.15 стек — generic stack device апстрима
+(`transport/device`), без GRO перед ним.
 
 | Ключ | По умолчанию | Что задаёт |
 |------|--------------|------------|
@@ -288,6 +295,77 @@ SNI по умолчанию — `www.cloudflare.com`, сервер провер�
 📖 Как устроено и почему, примеры за релеем и типовые сбои — в
 [masque-explained.ru.md](masque-explained.ru.md); ошибки загрузки и переход со старой схемы — в
 [protocols-transports.ru.md §3](protocols-transports.ru.md#3-masque-outbound-connect-ip--warp).
+
+### Endpoint `masque-client` — слой WARP (SPEC 110)
+
+В апстриме 1.15 есть свой endpoint [`masque-client`](../docs/configuration/endpoint/masque-client.md);
+он доступен рядом с outbound'ом `masque`. Форк добавляет к нему три ключа для WARP:
+
+| Ключ | Без ключа | Смысл |
+|---|---|---|
+| `profile` | профиля нет, поведение апстримное | `cloudflare` подставляет апстримные ключи, нужные WARP (таблица ниже). Любое другое значение — ошибка загрузки |
+| `private_key` | — | Ключ регистрации WARP, base64 DER EC-ключа. Ядро при загрузке выпускает из него самоподписанный клиентский сертификат |
+| `public_key` | — | Ключ сервера WARP, base64 DER PKIX-ключа: подлинность сервера проверяется по нему, а не по имени в сертификате |
+
+С профилем обязательны `private_key`, `public_key` и апстримный `address`: адреса WARP выдаёт при
+регистрации и не присылает. Оба ключа без профиля — ошибка.
+
+```jsonc
+{
+  "type": "masque-client", "tag": "warp",   // в endpoints[]
+  "server": "162.159.198.2", "server_port": 443,
+  "profile": "cloudflare",
+  "private_key": "<base64 DER EC private key>",
+  "public_key":  "<base64 DER PKIX public key>",
+  "address": ["172.16.0.2/32", "2606:4700:110:…/128"],
+  "mtu": 1280
+}
+```
+
+Профиль `cloudflare` подставляет то, что не задано явно; ключ, написанный в конфиге, сильнее:
+
+| Апстримный ключ | Значение профиля |
+|---|---|
+| `protocol` | `cf-connect-ip` |
+| `capsule_include_context_id` | `false` |
+| `http2_connect_mode` | `plain` |
+| `keep_alive_period` | `30s`; на h3 фактический период — не больше 15 с, половина срока простоя QUIC (30 с, если не задан `idle_timeout`) |
+| `headers` | `Host: cloudflareaccess.com`, `Cf-Connect-Proto: cf-connect-ip`, `Pq-Enabled: false` — каждый отдельно |
+| `tls.enabled` | `true`, всегда |
+| `tls.server_name` | `www.cloudflare.com` — имя эндпоинта режет DPI, эндпоинт обслуживает туннель под любым именем |
+| `tls.client_certificate`, `tls.client_key` | из `private_key`; заданы в конфиге вместе с ним — ошибка |
+| `tls.certificate_public_key_sha256` | из `public_key`; задан в конфиге вместе с ним — ошибка |
+
+Версия HTTP и MTU — апстримные умолчания; без профиля keepalive — апстримные 10 с. Тот же узел можно записать одними этими
+апстримными ключами, без профиля
+([пример](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.ru.md#13-warp-короткая-форма-и-апстримные-ключи-lx-115)).
+
+Особенности:
+
+- **`version`**: без ключа — h3 с откатом на h2; `2` — сразу h2; `disable_version_fallback`
+  отключает откат. `1` с профилем — ошибка загрузки: туннеля поверх HTTP/1.1 у WARP нет.
+- **`tls.disable_sni`** работает с WARP только вместе с `tls.insecure: true`: без него апстрим
+  проверяет ещё и цепочку сертификатов, а её WARP не проходит. Ключ сервера по-прежнему сверяется с
+  `public_key`.
+- **Защита от сниффинга `lx.sniff_guard`** ([§13](#13-корневой-блок-lx)) действует на
+  `masque-client` как на узел: секция `quic` — на h3, секция `tls` — на ClientHello h2. В
+  `nodes.outbound_type` тип называется `masque-client`; узел WARP, короткий или полный, всегда считается
+  `sni_mismatch`.
+- **Дедлайн чтения на пути через `detour`** (SPEC 146): conn без рабочего `SetReadDeadline`
+  (vless XUDP над ws и подобные) получает его до передачи в quic-go, иначе неудачный h3-dial не
+  возвращается.
+- **Тест соединения** (SPEC 139) показывает одну стадию `auth`: возраст и версию HTTP живого
+  туннеля либо ожидание его подъёма.
+- **Сон по простою** (линия 1.15): если задан `lx.masque.idle_timeout`, туннель засыпает после
+  такого срока без пакетов и соединений и просыпается на следующем. Соединение, которое его
+  разбудило, ждёт туннель до 15 с. Своего ключа у endpoint'а нет; без общего ключа туннель
+  держится поднятым. Группа `urltest`, которая проверяет узлы чаще этого срока, уснуть ему не
+  даёт. Апстримный `on_demand` работает рядом: он ставит на паузу узел, на который не ссылается
+  маршрутизация ([правила сна](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/ALGORITHM.ru.md)).
+- **Журнал называет версию HTTP** каждого сеанса: `tunnel established over h3` либо
+  `tunnel established over h2 (h3 failed: <ошибка>)` после отката.
+
+Подробности, результаты опытов и швы — [SPEC 110](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md).
 
 ---
 
@@ -468,7 +546,8 @@ Outbound `chain` строит многохоповый путь из сущес�
 ```
 
 📖 Признаки каждого протокола, порядок снифферов, пример для роутера и что не распознаётся — в
-[lx-sniff.ru.md](lx-sniff.ru.md).
+[lx-sniff.ru.md](lx-sniff.ru.md); где сниффинг стоит на пути соединения и почему `reject` ниже `sniff`
+даёт обрыв, а не отказ, — в [lx-connection-path.ru.md](lx-connection-path.ru.md).
 
 ## 12. Проверка и сборка
 
@@ -508,10 +587,11 @@ windows/386. Остальные фичи в нём без изменений.
 | `wg.idle.lazy_build` | `false` | собирать устройство при первом подключении, а не на старте |
 | `wg.idle.build_max` | `0` | не больше N собранных устройств одновременно; `0` — без потолка |
 | `wg.idle.build_overflow` | `wait` | при потолке: `wait` — ждать, `build` — собрать сверх потолка |
-| `wg.buffers.read_datagram_count` | `128` | датаграмм на одно чтение из сокета, 1–128; меньше — меньше памяти |
-| `wg.buffers.send_by_mtu` | `true` | буферы чтения по MTU туннеля; `false` — по 64 КБ, для диагностики |
+| `wg.buffers.read_datagram_count` | `128` | устарел, 1–128; на линии 1.15 ничего не делает, печатается предупреждение |
+| `wg.buffers.send_by_mtu` | `false` | `false` — алгоритм апстрима (общий slab, копирование в малый буфер); `true` — одиночный пакет читается прямо в буфер по MTU |
+| `wg.buffers.receive_copy` | `memory` | `auto` \| `memory` \| `speed`: копировать принятое сообщение в малый буфер (`auto` как в апстриме — только darwin/ios; `memory` — везде; `speed` — никогда) |
 | `wg.connected_socket` | `false` | подключать сокет туннеля к адресу сервера; Linux и Android |
-| `masque.idle_timeout` | выкл | общее окно сна для узлов `masque` без своего `idle_timeout` |
+| `masque.idle_timeout` | выкл | общее окно сна для outbound'ов `masque` без своего `idle_timeout`, а на линии 1.15 и для всех endpoint'ов `masque-client` |
 | `trusttunnel.idle_timeout` | `5m` | общее окно простоя для узлов `trusttunnel` без своего `idle_timeout` |
 | `detour` | `true` | что ядро делает с узлом под `detour`: `true` — выравнивание MTU `clamp` и все фильтры strip, `false` — поведение апстрима, или объект |
 | `detour.mtu_align` | `clamp` | подгонка MTU и размера пакета узлов над туннелями: `off`, `fill`, `clamp` |
@@ -526,6 +606,9 @@ windows/386. Остальные фичи в нём без изменений.
 | `sniff_guard.tls/quic.delay` | `300ms` | пауза метода `delay` |
 | `sniff_guard.tls/quic.persist` | `false` | хранить оценки релеев в `experimental.cache_file` |
 | `sniff_guard.tls/quic.detour_type` | общая карта | своя карта `detour_type` для TLS или QUIC |
+| `fast_fail` | выкл | отказ программе в раннем проходе, если туннель по настройкам не довезёт поток: `true` — обе проверки, объект — названные |
+| `fast_fail.ip_version` | `false` | у туннеля нет адреса версии IP назначения |
+| `fast_fail.allowed_ips` | `false` | назначение вне `allowed_ips` пиров туннеля |
 
 ```jsonc
 "lx": {
@@ -542,6 +625,11 @@ windows/386. Остальные фичи в нём без изменений.
 Удалённые ключи (`lx.quic_sniff_decoy`, `lx.awg_masquerade`, плоские ключи сна `lx.wg`,
 `route.lx_idle_*`) — ошибка загрузки; что ставить вместо них — в
 [lx-block.ru.md](lx-block.ru.md#удалённые-ключи).
+
+Для TCP за строкой `sniff` `lx.fast_fail` работает вместе с ключом `tcp_lookahead` на этой строке:
+`true` или `{"ip_version": [6]}` ведёт TCP дальше по правилам без имени, до выхода. Рекомендуемая
+форма — `"lx": {"fast_fail": true}` и `"tcp_lookahead": {"ip_version": [6]}`; формы, алгоритм и
+примеры — в [lx-connection-path.ru.md](lx-connection-path.ru.md#8-lxfast_fail-отказ-от-туннеля-который-не-довезёт-соединение).
 
 📖 Каждый подблок с логикой, ошибками загрузки и примерами — в [lx-block.ru.md](lx-block.ru.md);
 энергомодель сна — в [lx-energy.ru.md](lx-energy.ru.md).

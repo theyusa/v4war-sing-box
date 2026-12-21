@@ -305,7 +305,7 @@ full picture.
 | `URLTestOutbound → delay` | **lx**: probe a single node; the result does not go into the core's delay record |
 | `GetURLViaOutbound → body` | **lx**: probe returning the response body — which exit IP this node gives |
 | `GetChainStatus(tag) → ChainState` | **lx**: state of one `chain` outbound — per position the resolved node, `transparent`, `disabled`, errors; dial and error counters |
-| `SubscribeLog → stream Log` | the core's log, not the daemon's; the daemon's log is served by the admin REST ([lxd-daemon.md](lxd-daemon.md)) |
+| `SubscribeLog → stream Log` | the core's log, not the daemon's; the daemon's log is served by the admin REST ([lxd-daemon.md](lxd-daemon.md)); **lx**: each line comes as separate values, see `Log.Message` below |
 
 `Status.trafficAvailable` distinguishes "zero traffic" from "traffic accounting
 not available". When it is false, do not render zeros.
@@ -313,6 +313,25 @@ not available". When it is false, do not render zeros.
 ### Message field reference
 
 The response shapes of the supporting RPCs.
+
+**`Log.Message`** (`SubscribeLog`) — one line of the log as separate values
+([a log line as an object](../SPECS/TASKS/192-PLATFORM_LOG_ENTRY/SPEC.md#how-to-connect),
+with code samples):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `level` | enum | the level |
+| `message` | string | the text alone, no colors and no prefixes |
+| `timeUnixMilli` | int64 | when the line was logged, ms |
+| `tag` | string | the part of the core that logged it (`dns`, `outbound/vless[proxy-1]`); may be empty |
+| `connectionID` | uint32 | the number of the connection; 0 = the line belongs to none |
+| `connectionStartUnixMilli` | int64 | when that connection began, ms; 0 without one |
+| `sinceStartMilli` | int64 | from the start of the core to the line, ms; 0 for a line that did not come through the core's log |
+
+An older core fills only `level` and `message`, and `message` is then the whole
+line with terminal color codes: `timeUnixMilli` is 0, show the line as one string.
+On the line 1.14 the fields come only to a request with `structured` = 100; 1.15
+ignores the flag.
 
 **`Status`** (`SubscribeStatus`) — the profiler header line:
 

@@ -136,7 +136,7 @@ func (r *Resolver) capacityOf(tag string) capacity {
 		return capacity{value: Unlimited}
 	}
 	switch options := n.options.(type) {
-	case *option.WireGuardEndpointOptions, *option.MASQUEOutboundOptions,
+	case *option.WireGuardEndpointOptions, *option.MASQUEOutboundOptions, *option.MASQUEClientEndpointOptions,
 		*option.OpenVPNClientEndpointOptions, *option.OpenConnectEndpointOptions:
 		return r.tunnelCapacity(n)
 	case *option.TailscaleEndpointOptions:
@@ -275,7 +275,7 @@ func carriesIPv6(n *node) bool {
 			}
 		}
 		return false
-	case *option.MASQUEOutboundOptions:
+	case *option.MASQUEOutboundOptions, *option.MASQUEClientEndpointOptions:
 		return true
 	}
 	return false
@@ -291,6 +291,9 @@ func tunnelFields(n *node) (mtu uint32, server string, explicit bool) {
 			server = options.Peers[0].Address
 		}
 	case *option.MASQUEOutboundOptions:
+		mtu = options.MTU
+		server = options.Server
+	case *option.MASQUEClientEndpointOptions:
 		mtu = options.MTU
 		server = options.Server
 	case *option.OpenVPNClientEndpointOptions:
@@ -314,6 +317,8 @@ func setTunnelMTU(n *node, mtu uint32) {
 	case *option.WireGuardEndpointOptions:
 		options.MTU = mtu
 	case *option.MASQUEOutboundOptions:
+		options.MTU = mtu
+	case *option.MASQUEClientEndpointOptions:
 		options.MTU = mtu
 	}
 }

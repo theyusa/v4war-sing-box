@@ -21,13 +21,14 @@ jobs:
       - name: Checkout fork
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
           token: ${{ secrets.SYNC_PAT }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.x'
           cache: true
 
       - name: Setup Python
@@ -45,7 +46,6 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git config merge.keep-fork.driver "true"
 
           git remote add upstream https://github.com/SagerNet/sing-box.git 2>/dev/null || \
             git remote set-url upstream https://github.com/SagerNet/sing-box.git
@@ -54,57 +54,25 @@ jobs:
 
           TARGET_TAG="${INPUT_REF}"
           if [ -z "$TARGET_TAG" ]; then
-            TARGET_TAG=$(gh release view -R Leadaxe/sing-box-lx --json tagName -q .tagName)
+            TARGET_TAG=$(gh api 'repos/Leadaxe/sing-box-lx/releases?per_page=100' --jq '[.[] | select(.draft == false)] | max_by(.published_at) | .tag_name')
           fi
+          [[ "$TARGET_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$TARGET_TAG" != null ]]
           echo "target_tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
-          echo "Target upstream ref: $TARGET_TAG"
-
-          git fetch --tags --force upstream
-          git fetch --tags --force lx
-          git fetch lx "$TARGET_TAG" 2>/dev/null || git fetch upstream "$TARGET_TAG" 2>/dev/null || true
-
-          TARGET_SHA=$(git rev-parse "${TARGET_TAG}^{commit}")
+          git fetch --no-tags lx "$TARGET_TAG" || git fetch --no-tags upstream "$TARGET_TAG"
+          TARGET_SHA=$(git rev-parse 'FETCH_HEAD^{commit}')
           if git merge-base --is-ancestor "$TARGET_SHA" HEAD; then
             echo "Already up to date with $TARGET_TAG ($TARGET_SHA)."
             exit 0
           fi
 
-          ORIG_SHA=$(git rev-parse HEAD)
-          STANDALONE_PATHS=(
-            .gitattributes
-            .github/workflows/sync-upstream.yml
-            scripts/apply_v4war_patches.py
-            dns/adblock.go
-            dns/adblock_test.go
-            dns/transport/adblock/adblock.go
-            include/registry_lite.go
-            include/registry_lite_test.go
-            include/quic_lite.go
-            include/quic_lite_stub.go
-          )
-
-          if git rebase --empty=drop "$TARGET_SHA"; then
-            echo "Rebase onto $TARGET_TAG succeeded cleanly."
-            python3 scripts/apply_v4war_patches.py
-            if [ -n "$(git status --porcelain)" ]; then
-              git add -A
-              git commit --amend --no-edit
-            fi
-          else
-            echo "Rebase conflicted; falling back to reset + standalone restore + apply_v4war_patches.py"
-            git rebase --abort || true
-            git reset --hard "$TARGET_SHA"
-            git checkout "$ORIG_SHA" -- "${STANDALONE_PATHS[@]}"
-            python3 scripts/apply_v4war_patches.py
-            git add -A
-            git commit -m "v4war: sync to ${TARGET_TAG} and apply v4war patches"
-          fi
-
-          git submodule update --init --depth 1 submodules/wireguard-go submodules/sing-tun submodules/gvisor submodules/utls
-          go test -tags "with_lite_protocols,with_gvisor,with_quic,with_wireguard,with_utls,with_xhttp" \
-            ./include ./dns ./dns/transport/adblock ./transport/v2rayxhttp
-
-          git push --force-with-lease origin HEAD:main
+          # A conflict needs a reviewed resolution. Never reconstruct the fork from a file list.
+          git merge --no-ff --no-edit "$TARGET_SHA"
+          git diff --exit-code HEAD^1 HEAD -- .github/workflows/sync-upstream.yml
+          git submodule update --init --depth 1 -- submodules/
+          tags=with_lite_protocols,with_gvisor,with_quic,with_wireguard,with_awg,with_utls,with_xhttp,with_trusttunnel,with_openconnect,with_openvpn,with_tailscale,with_ikev2,with_lx_chain,with_lx_command,with_lx_idle_suspend,badlinkname,tfogo_checklinkname0
+          go test -ldflags=-checklinkname=0 -tags "$tags" ./include ./dns ./dns/transport/adblock ./protocol/byedpi ./protocol/ikev2 ./transport/v2rayxhttp
+          git diff --exit-code
+          git push origin HEAD:main
           echo "Pushed updated main ($(git rev-parse HEAD)) for $TARGET_TAG."
 
       - name: Report failure via deduplicated issue

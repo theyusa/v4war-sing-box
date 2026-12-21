@@ -37,14 +37,15 @@ var defaultPacketSniffers = []sniff.PacketSniffer{
 	sniff.DomainNameQuery,
 	sniff.QUICClientHello,
 	sniff.STUNMessage,
-	// lx:begin sniff-lx
-	// Before UTP: a WireGuard handshake initiation (01 00 00 00 …, 148 B)
-	// satisfies the uTP ST_DATA check and was reported as bittorrent (SPEC 078).
-	// The 079 sniffers sit here too: each has a stricter shape than uTP.
 	sniff.WireGuard,
+	sniff.TailscaleDisco,
+	// lx:begin sniff-lx
+	// The 079 sniffers sit before UTP: each has a stricter shape than uTP.
+	// WireGuard and Tailscale disco are upstream's since 986559c54;
+	// WireGuardLx takes the WireGuard shapes upstream's leaves (SPEC 078).
+	sniff.WireGuardLx,
 	sniff.OpenVPN,
 	sniff.IKE,
-	sniff.TailscaleDisco,
 	sniff.SIP,
 	// lx:end sniff-lx
 	sniff.UTP,
@@ -165,7 +166,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
 		selectedOutbound = r.outbound.Default()
 		r.countRuleHit(ctx, len(r.rules)) // lx: SPEC 167 — final
 	}
-	chain, err := resolveOutboundLx(selectedOutbound, N.NetworkTCP) // lx: a urltest group picks its node per connection
+	chain, err := resolveOutboundLx(selectedOutbound, &metadata) // lx: a urltest group picks its node per connection
 	if err != nil {
 		buf.ReleaseMulti(buffers)
 		return err
@@ -199,7 +200,8 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
 	return nil
 }
 
-func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbound, error) {
+func resolveOutbound(outbound adapter.Outbound, metadata *adapter.InboundContext) ([]adapter.Outbound, error) {
+	network := metadata.Network
 	chain := []adapter.Outbound{outbound}
 	for {
 		group, isGroup := outbound.(adapter.OutboundGroup)
@@ -215,7 +217,21 @@ func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbo
 	if !common.Contains(outbound.Network(), network) {
 		return nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", outbound.Tag())
 	}
+	if metadata.DestinationAddressesRouteOnly && !outboundRequiresIP(outbound, metadata) {
+		metadata.DestinationAddresses = nil
+	}
 	return chain, nil
+}
+
+func outboundRequiresIP(outbound adapter.Outbound, metadata *adapter.InboundContext) bool {
+	switch outbound := outbound.(type) {
+	case adapter.FlowOutbound:
+		return true
+	case adapter.IPOnlyOutbound:
+		return outbound.IPOnly(metadata)
+	default:
+		return false
+	}
 }
 
 func registerInterrupt(chain []adapter.Outbound, closer io.Closer, onClose N.CloseHandlerFunc) N.CloseHandlerFunc {
@@ -284,17 +300,22 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
 	// TODO: move to UoT
 	metadata.Network = N.NetworkUDP
 
-	// Currently we don't have deadline usages for UDP connections
-	/*if deadline.NeedAdditionalReadDeadline(conn) {
-		conn = deadline.NewPacketConn(bufio.NewNetPacketConn(conn))
-	}*/
 	if metadata.InboundType == C.TypeTun && metadata.Protocol == C.ProtocolDNS {
 		// lx: SPEC 018 — attribute before hijack (same reason as the stream path above);
 		// UDP DNS is the bulk of DNS on an Android VPN, so this is the main attribution gap.
 		r.searchProcessInfo(ctx, &metadata)
 		return r.hijackDNSPacket(ctx, conn, nil, metadata, onClose)
 	}
-	selectedRule, _, _, packetBuffers, err := r.matchRule(ctx, &metadata, nil, conn)
+	// lx:begin SPEC 191 — a repeat of a refused QUIC connection stays refused
+	lxRefusalKey := newUDPRefusalKeyLx(&metadata)
+	if lxRefusal := r.refuseRepeatLx(ctx, lxRefusalKey, &metadata); lxRefusal != nil {
+		return lxRefusal
+	}
+	// lx:end SPEC 191
+	if deadline.NeedAdditionalReadDeadline(conn) {
+		conn = deadline.NewPacketConn(bufio.NewNetPacketConn(conn))
+	}
+	selectedRule, lxRuleIndex, _, packetBuffers, err := r.matchRule(ctx, &metadata, nil, conn) // lx: SPEC 191 — the index
 	if err != nil {
 		N.ReleaseMultiPacketBuffer(packetBuffers)
 		return err
@@ -325,6 +346,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
 			if action.Method == C.RuleActionRejectMethodReply {
 				return E.New("reject method `reply` is not supported for UDP connections")
 			}
+			r.rememberRefusalLx(ctx, lxRefusalKey, &metadata, lxRuleIndex) // lx: SPEC 191
 			return action.Error(ctx)
 		case *R.RuleActionHijackDNS:
 			return r.hijackDNSPacket(ctx, conn, packetBuffers, metadata, onClose)
@@ -334,7 +356,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
 		selectedOutbound = r.outbound.Default()
 		r.countRuleHit(ctx, len(r.rules)) // lx: SPEC 167 — final
 	}
-	chain, err := resolveOutboundLx(selectedOutbound, N.NetworkUDP) // lx: a urltest group picks its node per connection
+	chain, err := resolveOutboundLx(selectedOutbound, &metadata) // lx: a urltest group picks its node per connection
 	if err != nil {
 		N.ReleaseMultiPacketBuffer(packetBuffers)
 		return err
@@ -381,10 +403,19 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 	metadata.PreMatch = true
 	continueResult := adapter.PreMatchResult{Action: adapter.PreMatchContinue}
 	packetDestination := metadata.Destination
+	// lx:begin SPEC 191 — the full pass refuses a repeat of a refused QUIC connection
+	lxRefusalKey := newUDPRefusalKeyLx(&metadata)
+	if metadata.Network == N.NetworkUDP {
+		if _, lxRefused := r.refusedBeforeLx(ctx, lxRefusalKey); lxRefused {
+			return continueResult
+		}
+	}
+	// lx:end SPEC 191
 	err := r.prepareMatchMetadata(ctx, &metadata)
 	if err != nil {
 		return continueResult
 	}
+	var lxLookahead fastFailLookaheadLx // lx: SPEC 187
 	for currentRuleIndex, currentRule := range r.rules {
 		metadata.ResetRuleCache()
 		if !currentRule.Match(&metadata) {
@@ -397,12 +428,26 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 		} else {
 			r.logger.DebugContext(ctx, "pre-match[", currentRuleIndex, "] => ", currentRule.Action())
 		}
+		// lx:begin SPEC 187 — in the lookahead the step is the lx one (L3)
+		if lxLookahead.active {
+			lxResult, lxDone := r.fastFailStepLx(ctx, &metadata, packetDestination, currentRuleIndex, currentRule, &lxLookahead)
+			if lxDone {
+				return lxResult
+			}
+			continue
+		}
+		// lx:end SPEC 187
 		switch action := currentRule.Action().(type) {
 		case *R.RuleActionSniff:
 			if metadata.Network == N.NetworkICMP {
 				continue
 			}
 			if metadata.Network != N.NetworkUDP || len(firstPacket) == 0 {
+				// lx:begin SPEC 187 — TCP enters the lookahead (L1)
+				if lxLookahead = r.fastFailEnterLx(&metadata, packetDestination, action); lxLookahead.active {
+					continue
+				}
+				// lx:end SPEC 187
 				return continueResult
 			}
 			if sniff.Skip(&metadata) || metadata.Protocol != "" {
@@ -440,7 +485,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 			applyRouteOptionsOverride(&metadata, action)
 		case *R.RuleActionRoute:
 			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
-			return r.preMatchFlow(ctx, &metadata, packetDestination, currentRule, action.Outbound)
+			return r.preMatchFlowLx(ctx, &metadata, packetDestination, currentRule, action.Outbound) // lx: SPEC 187
 		case *R.RuleActionBypass:
 			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
 			if action.Outbound == "" {
@@ -463,6 +508,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 			if rejectErr == nil && metadata.Network == N.NetworkICMP {
 				return continueResult
 			}
+			r.rememberRefusalLx(ctx, lxRefusalKey, &metadata, currentRuleIndex) // lx: SPEC 191
 			if errors.Is(rejectErr, R.ErrDrop) {
 				return adapter.PreMatchResult{Action: adapter.PreMatchDrop}
 			}
@@ -483,11 +529,18 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 		}
 	}
 	lxRuleIndex = len(r.rules) // lx: SPEC 167 — the final outbound counts after the rules
-	return r.preMatchFlow(ctx, &metadata, packetDestination, nil, "")
+	// lx:begin SPEC 187 — the end of the rules in the lookahead (L4)
+	if lxLookahead.active {
+		return r.fastFailFinalLx(ctx, &metadata, packetDestination, lxLookahead)
+	}
+	// lx:end SPEC 187
+	return r.preMatchFlowLx(ctx, &metadata, packetDestination, nil, "") // lx: SPEC 187
 }
 
 func applyRouteOptionsOverride(metadata *adapter.InboundContext, routeOptions *R.RuleActionRouteOptions) {
 	if routeOptions.OverrideAddress.IsValid() {
+		metadata.DestinationAddresses = nil
+		metadata.DestinationAddressesRouteOnly = false
 		metadata.Destination = M.Socksaddr{
 			Addr: routeOptions.OverrideAddress.Addr,
 			Port: metadata.Destination.Port,
@@ -518,7 +571,7 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
 			return continueResult
 		}
 	}
-	chain, err := resolveOutbound(outbound, metadata.Network)
+	chain, err := resolveOutbound(outbound, metadata)
 	if err != nil {
 		return continueResult
 	}
@@ -575,9 +628,9 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
 	metadata.OutboundChain = chain
 	metadataCopy := *metadata
 	result.NewTracker = func() tun.FlowTracker {
-		r.logger.InfoContext(ctx, "pre-match: forward ", metadataCopy.Network, " connection from ", metadataCopy.Source.AddrString(), " to ", metadataCopy.Destination.AddrString(), " via outbound/", outbound.Type(), "[", outbound.Tag(), "]")
+		r.logger.InfoContext(ctx, "pre-match: forward ", metadataCopy.Network, " connection from ", metadataCopy.Source, " to ", metadataCopy.Destination, " via outbound/", outbound.Type(), "[", outbound.Tag(), "]")
 		flowTrackers := make([]tun.FlowTracker, 0, len(r.trackers)+2)
-		flowTrackers = append(flowTrackers, newFlowLogger(ctx, r.logger, metadataCopy, outbound))
+		flowTrackers = append(flowTrackers, adapter.NewFlowLogger(ctx, r.logger))
 		flowInterrupter := newFlowInterrupter(chain)
 		if flowInterrupter != nil {
 			flowTrackers = append(flowTrackers, flowInterrupter)
@@ -627,14 +680,12 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
 				Port: metadata.Destination.Port,
 			}
 			metadata.FakeIP = true
-			metadata.ECHPublicName = r.dns.LookupECHPublicName(domain)
 			r.logger.DebugContext(ctx, "found fakeip domain: ", domain)
 		}
 	} else if metadata.Domain == "" {
 		domain, loaded := r.dns.LookupReverseMapping(metadata.Destination.Addr)
 		if loaded {
 			metadata.Domain = domain
-			metadata.ECHPublicName = r.dns.LookupECHPublicName(domain)
 			r.logger.DebugContext(ctx, "found reverse mapped domain: ", metadata.Domain)
 		}
 	}
@@ -664,7 +715,7 @@ match:
 		if !currentRule.Match(metadata) {
 			continue
 		}
-		r.countRuleHit(ctx, currentRuleIndex) // lx: SPEC 167
+		r.ruleMatchedLx(ctx, metadata, currentRuleIndex) // lx: SPEC 167, SPEC 189
 		ruleDescription := currentRule.String()
 		if ruleDescription != "" {
 			r.logger.DebugContext(ctx, "match[", currentRuleIndex, "] ", currentRule, " => ", currentRule.Action())
@@ -687,9 +738,6 @@ match:
 			if (routeOptions.OverrideAddress.IsValid() || routeOptions.OverridePort > 0) && !metadata.RouteOriginalDestination.IsValid() {
 				metadata.RouteOriginalDestination = metadata.Destination
 			}
-			if routeOptions.OverrideAddress.IsValid() {
-				metadata.DestinationAddresses = nil
-			}
 			applyRouteOptionsOverride(metadata, routeOptions)
 			if routeOptions.NetworkStrategy != nil {
 				metadata.NetworkStrategy = routeOptions.NetworkStrategy
@@ -706,12 +754,9 @@ match:
 			if routeOptions.UDPTimeout > 0 {
 				metadata.UDPTimeout = routeOptions.UDPTimeout
 			}
-			if routeOptions.TLSFragment {
-				metadata.TLSFragment = true
+			if routeOptions.TLSFragment != "" {
+				metadata.TLSFragment = routeOptions.TLSFragment
 				metadata.TLSFragmentFallbackDelay = routeOptions.TLSFragmentFallbackDelay
-			}
-			if routeOptions.TLSRecordFragment {
-				metadata.TLSRecordFragment = true
 			}
 			if routeOptions.TLSSpoof != "" {
 				metadata.TLSSpoof = routeOptions.TLSSpoof
@@ -962,6 +1007,7 @@ func (r *Router) actionResolve(ctx context.Context, metadata *adapter.InboundCon
 			return err
 		}
 		metadata.DestinationAddresses = addresses
+		metadata.DestinationAddressesRouteOnly = action.RouteOnly
 		r.logger.DebugContext(ctx, "resolved [", strings.Join(F.MapToString(metadata.DestinationAddresses), " "), "]")
 	}
 	return nil

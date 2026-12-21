@@ -26,22 +26,24 @@
   бюджета сборки — отказываются с этого момента), будит бюджет (SPEC 097) и
   зовёт транспорт.
 - Транспортный endpoint (`transport/wireguard/endpoint_quiesce_lx.go`):
-  `device.Down()` **асинхронно под `pauseOpAccess` со штампом `pauseSeq`** —
-  тот же контракт, что у pause-событий SPEC 071: обход не блокируется на
-  Down, повисшем за мёртвым detour; очередное pause-событие не поднимет
-  устройство обратно; `Close`, обогнавший квиз, инвалидирует его штампом и
-  сделает Down сам. Устройство не закрывается — teardown остаётся за `Close`.
-  Штамп гасит только события, поставленные до квиза, поэтому вызов ещё до запуска
-  горутины ставит `quiesced`, и после этого `applyPauseEvent` не поднимает устройство
-  на пробуждении сети (проверка `// lx: SPEC 030` рядом с гейтом `suspended`):
-  пробуждение, пришедшее после квиза, оставляет освобождённый сокет закрытым.
+  `device.Down()` **асинхронно под `stateAccess`**, так же, как на линии 1.15 применяет
+  событие апстримный обработчик паузы `updateNetworkPause`: обход не блокируется на
+  Down, повисшем за мёртвым detour; `Close` забирает устройство под тем же мьютексом, так что
+  опоздавший квиз не находит, что гасить, а `Close` делает Down сам.
+  Устройство не закрывается — teardown остаётся за `Close`. С этого вызова обработчик паузы
+  не поднимает устройство по пробуждению сети (`quiescedLx`, вставка `// lx: SPEC 030` в
+  `updateNetworkPause`): пробуждение, применённое после квиза, оставляет освобождённый сокет закрытым.
+  (На линии 1.14 — под `pauseOpAccess` со штампом `pauseSeq`, контракт SPEC 071; штамп
+  останавливает только события, поставленные в очередь до квиза, поэтому вызов ещё до запуска
+  горутины ставит `quiesced`, и после этого `applyPauseEvent` не поднимает устройство на
+  пробуждении сети — проверка `// lx: SPEC 030` рядом с гейтом `suspended`.)
 
 **Почему так.** Исходный пре-пасс опирался на `DevicePause()`: апстримный
 `onPauseUpdated` транспортного endpoint'а отвечал на `EventDevicePaused`
 `device.Down()`. Апстримный коммит `6364d9a5f` «Fix WireGuard endpoint
 stopping on device sleep» (2026-09-08, у нас с `v1.14.0-lx.37`) убрал эту
 реакцию намеренно: WG теперь живёт через сон устройства, SPEC 020 на это
-рассчитывает, возвращать нельзя. Наш `applyPauseEvent` обрабатывает только
+рассчитывает, возвращать нельзя. Обработчик паузы (`updateNetworkPause` на линии 1.15, наш `applyPauseEvent` на 1.14) обрабатывает только
 `EventNetworkPause`/`EventNetworkWake`. С lx.37 по `v1.14.3-lx.22` пре-пасс
 не закрывал ни одного сокета; каждый `device.Close()` сам ждал
 `stopping.Wait()` на своём `ReadFrom`. Ни один тест этого не поймал: стенд
@@ -51,7 +53,7 @@ stopping on device sleep» (2026-09-08, у нас с `v1.14.0-lx.37`) убрал
 не Down. Найдено при перечитывании путей закрытия по issue #50.
 
 **Рассмотренный вариант дешевле по мержу — отвергнут.** Вернуть
-`EventDevicePaused → Down()` в `applyPauseEvent` (три строки в lx-блоке
+`EventDevicePaused → Down()` в обработчик паузы (`applyPauseEvent` на линии 1.14, `updateNetworkPause` на 1.15; три строки в lx-блоке
 upstream-файла) восстановило бы пре-пасс без новых файлов, но вернуло бы и
 апстримное поведение «WG гаснет на сне устройства», которое апстрим убрал
 осознанно и от отсутствия которого зависит SPEC 020 (гейт `suspended` на
@@ -65,10 +67,12 @@ wake). Явный путь стоит четыре новых lx-файла и �
 `DevicePause()` сокет держится), `TestQuiesceForShutdownClosesSocket` — после
 `QuiesceForShutdown()` порт освобождается, устройство не закрыто;
 `…ThenCloseIsClean`, `…NilDevice`, `TestNetworkWakeAfterQuiesceKeepsSocketClosed` — пауза
-и пробуждение сети после квиза оставляют порт свободным в течение секунды (красный без
-проверки `quiesced`). Проба порта его не занимает: она читает `ECONNREFUSED` на датаграмму в
-`127.0.0.1`, потому что проба, занявшая порт в момент, когда его занимало устройство, оставляла
-устройство опущенным (ложные провалы первых двух тестов при прогоне всего пакета). Временный тест «`DevicePause()` закрывает
+и пробуждение сети после квиза оставляют порт свободным (красный без гейта: на линии 1.15 —
+в `updateNetworkPause`, проверка после того, как обработчик отработал; на линии 1.14 — проверки
+`quiesced`, порт под наблюдением секунду). «Занят» засчитывается, только когда три пробы подряд
+сходятся. Проба порта его не занимает: она читает `ECONNREFUSED` на датаграмму в `127.0.0.1`,
+потому что проба, занявшая порт в момент, когда его занимало устройство, оставляла устройство
+опущенным (ложные провалы первых двух тестов при прогоне всего пакета). Временный тест «`DevicePause()` закрывает
 сокет» на дереве до правки — красный (`REGRESSION: DevicePause did not close
 the WireGuard socket`), это и есть подтверждение регресса.
 `route/quiesce_shutdown_lx_test.go` — обход доходит до каждого
@@ -139,7 +143,7 @@ Android, ~30 WG/AWG-endpoint'ов, только что пропинганы (url
   (по одному, `taskmonitor` лишь **логирует** на 5с, не прерывает), группа
   всё ещё звала `resumeOnDial`, который держит `resumeMu` во время
   level-3 rebuild (`Rebuild()` + `Start(false)` + `Start(true)` = новый
-  tun-device + gVisor netstack + resolve peer-домена + свежий WG-handshake).
+  tun-device + netstack (gVisor на 1.14, `tun.Go` на 1.15) + resolve peer-домена + свежий WG-handshake).
 - Каждый `Endpoint.Close()` блокировался на `resumeMu.Lock()`, пока этот wake
   не завершится — ~0.5–1с на endpoint, или полный RekeyTimeout (~5с), если
   первый handshake-пакет потерян на флаки-мобильном линке. Последовательно →
@@ -158,6 +162,13 @@ Receive-воркер трогает gVisor-netstack через `unsafe.Pointer`
 drain и так быстрый после закрытия сокета. Поэтому фикс делает teardown
 **быстрее по расписанию**, но НЕ пропускает ни одного шага закрытия.
 
+Это обоснование линии 1.14. На 1.15 gVisor нет: stack-устройство WireGuard пишет в `memoryTun`
+стека `tun.Go` (`stackDevice.Write` → `memoryTun.WritePackets`). Правило в силе: `Device.Close`
+wireguard-go по-прежнему ждёт своих воркеров (`stopping.Wait`), и наш код это ожидание не пропускает.
+Был бы пропуск на 1.15 use-after-free, не проверено. Проверять — память пакетов `tun.Go`: на linux
+и darwin она лежит в mmap-регионах, которые снимаются при освобождении
+(`stack_go_memory_arena.go`, `stack_go_memory.go`).
+
 Единственный по-настоящему «убить не глядя» — `stopSelf()` в LxBox (клиент):
 OS убивает процесс, отбирает всё разом, use-after-free невозможен. Это
 клиентский backstop поверх `box.Close`, не часть этой спеки.
@@ -169,7 +180,7 @@ OS убивает процесс, отбирает всё разом, use-after-
 | `route/reachability_common_lx.go` | 1 | `Router.QuiesceForShutdown()` — `stopIdleSuspend()` (no-op без тега idle-suspend) + `pauseManager.DevicePause()` (pause-тикеры) + обход `endpoint.Endpoints()` с вызовом `adapter.ShutdownQuiescer.QuiesceForShutdown()`. В always-compiled файле → есть в любой сборке. |
 | `adapter/shutdown_quiesce_lx.go` | 1 | Интерфейс `ShutdownQuiescer { QuiesceForShutdown() }` — контракт «быстро вернуться, запустить освобождение сокета, не ждать». |
 | `protocol/wireguard/endpoint_quiesce_lx.go` | 1+2 | `QuiesceForShutdown()`: `closing=true`, `budget.Notify()`, вызов транспорта. |
-| `transport/wireguard/endpoint_quiesce_lx.go` | 1 | `QuiesceForShutdown()`: `device.Down()` асинхронно под `pauseOpAccess` со штампом `pauseSeq` (контракт SPEC 071); устройство не закрывается. Ещё ставит `quiesced`, который `applyPauseEvent` в `endpoint.go` проверяет перед `Up` (поле и проверка `// lx: SPEC 030`). |
+| `transport/wireguard/endpoint_quiesce_lx.go` | 1 | `QuiesceForShutdown()`: `device.Down()` асинхронно под `stateAccess`, как апстримный обработчик паузы (на линии 1.14 `pauseOpAccess` со штампом `pauseSeq`, контракт SPEC 071, плюс флаг `quiesced`, который `applyPauseEvent` проверяет перед `Up`); устройство не закрывается. На 1.15 ещё `quiescedLx()`, который `updateNetworkPause` в `endpoint.go` проверяет перед `Up` (вставка `// lx: SPEC 030`). |
 | `box.go` (`Close`) | 1 | Вызов `s.router.QuiesceForShutdown()` **в самом начале** `Close`, до менеджеров. |
 | `protocol/wireguard/endpoint.go` | 2 | Поле `closing atomic.Bool`; ставится в `Close()` **до** `resumeMu.Lock()`; `resumeOnDial` проверяет его на fast-path и под lock, возвращает `false` (не будить). |
 | `adapter/endpoint/manager_close_lx.go` (с SPEC 117 — per-endpoint scope) | 4 | Последовательный цикл → `task.Group` с `Concurrency(8)`, `Run` (без FastFail — **все** closes джойнятся, ничего не бросается). |
@@ -229,7 +240,7 @@ Debug-API :9269. На устройстве: ~30 WG/AWG-нод, пропинго�
   `closing`-abort возвращает `false` = «не будить» — тот же контракт, что
   «намеренно остановлен».
 - Пре-пасс не блокирует `box.Close`: `QuiesceForShutdown` endpoint'а
-  возвращается сразу, Down идёт асинхронно под `pauseOpAccess`; `Close`
+  возвращается сразу, Down идёт асинхронно под `stateAccess`; `Close`
   делает Down сам, если квиз не успел.
 - Глобально безопасно (не только Android): порядок и параллелизм — корректность
   и скорость, семантику не меняют.
@@ -247,7 +258,7 @@ Debug-API :9269. На устройстве: ~30 WG/AWG-нод, пропинго�
 показало, что контекст ядра отменяется в `daemon.Instance.Close` до
 `box.Close`, так что `WaitActive` пауз-менеджера и ограниченные дайлы
 `ClientBind` не виноваты, а все кандидаты-мьютексы (`bindAccess`,
-`pauseOpAccess`, `resumeMu`) сходятся в `stopping.Wait` wireguard-go — то есть
+`pauseOpAccess` — на 1.15 апстримный `stateAccess`, `resumeMu`) сходятся в `stopping.Wait` wireguard-go — то есть
 в receive/send-воркер, не выходящий из `ReadFrom`/`Write` на установленном
 detour-соединении. Это гипотеза; доказательство — дамп горутин **в момент
 зависания**, а его клиент снять не может: Android убивает сервис раньше, чем
@@ -361,6 +372,6 @@ Tailscale, SPEC 111), а у главного потребителя (LxBox) по
 - [SPEC 020](../020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.ru.md) — idle-suspend (источник wake-пингов и `resumeMu`)
 - [SPEC 029](../029-ENDPOINT_DETOUR_START_ORDER/SPEC.ru.md) — detour-резолв в Start (соседняя правка Close/Start-пути)
 - [SPEC 028](../028-NESTED_TUNNEL_UDP_FRAGMENT/SPEC.ru.md) — вложенные туннели (тот же multi-WG-контекст)
-- [SPEC 071](../071-WG_BIND_DIAL_PAUSE_DEADLOCK/SPEC.ru.md) — асинхронная диспетчеризация pause-событий под `pauseOpAccess`/`pauseSeq`, которую переиспользует `QuiesceForShutdown`
+- [SPEC 071](../071-WG_BIND_DIAL_PAUSE_DEADLOCK/SPEC.ru.md) — асинхронная диспетчеризация pause-событий под `pauseOpAccess`/`pauseSeq`, которую переиспользует `QuiesceForShutdown` на линии 1.14; на 1.15 снята, апстримный `updateNetworkPause` сам идёт в горутине под `stateAccess`
 - [SPEC 072](../072-WG_DETOUR_LIFECYCLE_FREEZE/SPEC.ru.md) — та же семья, что issue #50: один узел держит жизненный цикл процесса
 - [FEATURE 005](../../FEATURES/005-UPSTREAM_SYNC/FEATURE.ru.md) — CONSTRAINT: апстрим `6364d9a5f` снял реакцию WG на `DevicePause`

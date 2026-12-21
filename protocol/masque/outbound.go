@@ -11,8 +11,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	stdtls "crypto/tls"
-	"crypto/x509"
-	"encoding/base64"
 	"io"
 	"net"
 	"net/netip"
@@ -152,7 +150,7 @@ type autoMemory struct {
 
 // session is one established MASQUE tunnel with its userspace stack and pumps.
 type session struct {
-	device wireguard.Device
+	device tunnelStack // lx: 1.15 line — upstream wireguard.Device, see device_lx.go
 	closer io.Closer
 	ipConn masque.IpConn
 	ctx    context.Context
@@ -263,13 +261,13 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		}
 	}
 	if options.PrivateKey != "" {
-		privKey, err = parseECPrivateKey(options.PrivateKey)
+		privKey, err = option.ParseMASQUEPrivateKey(options.PrivateKey)
 		if err != nil {
 			return nil, E.Cause(err, "parse private_key")
 		}
 	}
 	if options.PublicKey != "" {
-		pubKey, err = parseECPublicKey(options.PublicKey)
+		pubKey, err = option.ParseMASQUEPublicKey(options.PublicKey)
 		if err != nil {
 			return nil, E.Cause(err, "parse public_key")
 		}
@@ -508,7 +506,7 @@ func (o *Outbound) ensureSession(ctx context.Context) (*session, error) {
 		connectCancel()
 	}()
 
-	device, err := wireguard.NewDevice(wireguard.DeviceOptions{
+	device, err := newTunnelDevice(wireguard.DeviceOptions{ // lx: 1.15 line — upstream: wireguard.NewDevice, see device_lx.go
 		Context: o.ctx,
 		Logger:  o.logger,
 		MTU:     o.mtu,
@@ -1233,28 +1231,4 @@ func parsePrefixes(ip, ipv6 string) ([]netip.Prefix, error) {
 		return nil, E.New("masque: at least one of ip/ipv6 is required")
 	}
 	return prefixes, nil
-}
-
-func parseECPrivateKey(b64 string) (*ecdsa.PrivateKey, error) {
-	der, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return nil, err
-	}
-	return x509.ParseECPrivateKey(der)
-}
-
-func parseECPublicKey(b64 string) (*ecdsa.PublicKey, error) {
-	der, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return nil, err
-	}
-	pub, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return nil, err
-	}
-	ecPub, ok := pub.(*ecdsa.PublicKey)
-	if !ok {
-		return nil, E.New("public_key is not an ECDSA key")
-	}
-	return ecPub, nil
 }

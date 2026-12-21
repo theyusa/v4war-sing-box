@@ -2,7 +2,6 @@ package httpclient
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -16,9 +15,6 @@ import (
 )
 
 func dialTLS(ctx context.Context, rawDialer N.Dialer, baseTLSConfig tls.Config, destination M.Socksaddr, nextProtos []string, expectProto string) (net.Conn, error) {
-	if baseTLSConfig == nil {
-		return nil, E.New("TLS transport unavailable")
-	}
 	tlsConn, err := tls.NewDialer(rawDialer, prepareTLSConfig(baseTLSConfig, destination, nextProtos)).DialTLSContext(ctx, destination)
 	if err != nil {
 		return nil, err
@@ -48,40 +44,23 @@ func requestReplayable(request *http.Request) bool {
 	return request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 }
 
-func cloneRequestForRetry(request *http.Request) *http.Request {
+func cloneRequestForRetry(request *http.Request) (*http.Request, error) {
 	cloned := request.Clone(request.Context())
 	if request.Body != nil && request.Body != http.NoBody && request.GetBody != nil {
-		cloned.Body = mustGetBody(request)
+		body, err := request.GetBody()
+		if err != nil {
+			return nil, E.Cause(err, "get request body")
+		}
+		cloned.Body = body
 	}
-	return cloned
-}
-
-func mustGetBody(request *http.Request) io.ReadCloser {
-	body, err := request.GetBody()
-	if err != nil {
-		panic(err)
-	}
-	return body
+	return cloned, nil
 }
 
 func requestAuthority(request *http.Request) string {
-	if request == nil || request.URL == nil || request.URL.Host == "" {
-		return ""
-	}
-	host, port, err := net.SplitHostPort(request.URL.Host)
-	if err != nil {
-		host = request.URL.Host
-		port = ""
-	}
+	host := request.URL.Hostname()
+	port := request.URL.Port()
 	if port == "" {
-		if request.URL.Scheme == "http" {
-			port = "80"
-		} else {
-			port = "443"
-		}
-	}
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		return host + ":" + port
+		port = "443"
 	}
 	ascii, idnaErr := idna.Lookup.ToASCII(host)
 	if idnaErr == nil {

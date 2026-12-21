@@ -68,7 +68,7 @@ type fakeTunDevice struct {
 }
 
 func (d *fakeTunDevice) File() *os.File { return nil }
-func (d *fakeTunDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+func (d *fakeTunDevice) Read(slab []byte, packets []wgTun.ReadPacket) (int, error) {
 	<-d.closed
 	return 0, os.ErrClosed
 }
@@ -93,10 +93,11 @@ func (d *fakeTunDevice) DialContext(ctx context.Context, network string, destina
 func (d *fakeTunDevice) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	return nil, os.ErrInvalid
 }
-func (d *fakeTunDevice) Start() error                    { return nil }
-func (d *fakeTunDevice) SetDevice(device *device.Device) {}
-func (d *fakeTunDevice) Inet4Address() netip.Addr        { return netip.MustParseAddr("10.0.0.2") }
-func (d *fakeTunDevice) Inet6Address() netip.Addr        { return netip.Addr{} }
+func (d *fakeTunDevice) Start() error                                          { return nil }
+func (d *fakeTunDevice) SetDevice(device *device.Device, peers []*device.Peer) {}
+func (d *fakeTunDevice) UpstreamPort() any                                     { return nil }
+func (d *fakeTunDevice) Inet4Address() netip.Addr                              { return netip.MustParseAddr("10.0.0.2") }
+func (d *fakeTunDevice) Inet6Address() netip.Addr                              { return netip.Addr{} }
 
 // newLazyTestEndpoint builds a lazy endpoint over a real (lazy) transport
 // endpoint; its devices come from countDeviceBuilds. Closed at cleanup.
@@ -131,9 +132,12 @@ func newLazyTestEndpoint(t *testing.T, tag string, budget *BuildBudget) *Endpoin
 	return w
 }
 
+// startLazy walks the endpoint through the box's start stages, Initialize
+// included: that stage hands the transport its device recipe, and a lazy
+// endpoint that skipped it crashed on its first dial (1.15 port, found live).
 func startLazy(t *testing.T, w *Endpoint) {
 	t.Helper()
-	for _, stage := range []adapter.StartStage{adapter.StartStateStart, adapter.StartStatePostStart} {
+	for _, stage := range []adapter.StartStage{adapter.StartStateInitialize, adapter.StartStateStart, adapter.StartStatePostStart} {
 		if err := w.Start(stage, testScope()); err != nil {
 			t.Fatalf("start stage %d: %v", stage, err)
 		}

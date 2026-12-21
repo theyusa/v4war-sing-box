@@ -25,7 +25,7 @@ func RegisterOutbound(registry *outbound.Registry) {
 	outbound.Register[option.SOCKSOutboundOptions](registry, C.TypeSOCKS, NewOutbound)
 }
 
-var _ adapter.Outbound = (*Outbound)(nil)
+var _ adapter.IPOnlyOutbound = (*Outbound)(nil)
 
 type Outbound struct {
 	outbound.Adapter
@@ -51,11 +51,6 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, err
 	}
-	// lx:begin socks-udp-bind
-	if version == socks.Version5 {
-		outboundDialer = newRelayDialer(outboundDialer, options.ServerOptions.Build()) // SPEC 085: BND.ADDR 0.0.0.0/:: → адрес сервера
-	}
-	// lx:end socks-udp-bind
 	outboundDialer = lxhandshake.NewDialer(outboundDialer) // lx: SPEC 161 — the timer starts after this dial
 	outbound := &Outbound{
 		Adapter:   outbound.NewAdapterWithDialerOptions(C.TypeSOCKS, tag, options.Network.Build(), options.DialerOptions),
@@ -72,6 +67,10 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		}
 	}
 	return outbound, nil
+}
+
+func (h *Outbound) IPOnly(metadata *adapter.InboundContext) bool {
+	return h.resolve && (metadata.Network != N.NetworkUDP || h.uotClient == nil)
 }
 
 func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

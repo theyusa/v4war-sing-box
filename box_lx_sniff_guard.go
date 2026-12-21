@@ -175,6 +175,16 @@ func sniffGuardNodeInfo(outboundType string, rawOptions any) (info lxsniffguard.
 		}
 		info.SNIMismatch = sniffGuardTLSMismatch(options.Server, tlsOptions)
 		return info, true
+	case *option.MASQUEClientEndpointOptions:
+		// lx: SPEC 110 — the masque-client endpoint of the 1.15 line. WARP
+		// (its `cf-connect-ip` protocol token): the SNI is a cover name by
+		// design.
+		if options.Protocol == "cf-connect-ip" {
+			info.SNIMismatch = true
+			return info, true
+		}
+		info.SNIMismatch = sniffGuardTLSMismatch(options.Server, options.TLS)
+		return info, true
 	case *option.WireGuardEndpointOptions:
 		// Only a QUIC-shaped masquerade of AmneziaWG looks like a QUIC
 		// Initial: ip=quic, or a static i1, which may be a QUIC capture (the

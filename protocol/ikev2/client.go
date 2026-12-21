@@ -16,8 +16,9 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	ikev2transport "github.com/sagernet/sing-box/transport/ikev2"
-	ikev2 "github.com/sagernet/sing-box/internal/singikev2"
+	"github.com/sagernet/sing-box/service/oomkiller"
+	"github.com/sagernet/sing-box/transport/device"
+	"github.com/sagernet/sing-ikev2"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
@@ -35,6 +36,7 @@ var (
 	_ adapter.OutboundWithPreferredRoutes = (*ClientEndpoint)(nil)
 	_ adapter.FlowOutbound                = (*ClientEndpoint)(nil)
 	_ adapter.InterfaceUpdateListener     = (*ClientEndpoint)(nil)
+	_ adapter.OnDemandEndpoint            = (*ClientEndpoint)(nil)
 	_ dialer.PacketDialerWithDestination  = (*ClientEndpoint)(nil)
 	_ tun.Port                            = (*ClientEndpoint)(nil)
 )
@@ -48,14 +50,14 @@ type ClientEndpoint struct {
 	queryOptions        adapter.DNSQueryOptions
 	server              string
 	client              *ikev2.Client
-	deviceOptions       *ikev2transport.DeviceOptions
-	device              ikev2transport.Device
+	deviceOptions       *device.Options
+	device              device.Device
 	onDemand            bool
 	stateAccess         sync.Mutex
 	state               atomic.Pointer[clientState]
 	dnsTransport        *DNSTransport
 	deviceStarted       bool
-	deviceConfiguration ikev2transport.Configuration
+	deviceConfiguration device.Configuration
 }
 
 type clientState struct {
@@ -110,10 +112,9 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 		return nil, err
 	}
 	packetFrontHeadroom, packetRearHeadroom := clientOptions.DataPacketHeadroom()
-	devOpts := newDeviceOptions(ctx, logger, clientEndpoint, options.IKEv2EndpointOptions, time.Duration(options.UDPTimeout), clientOptions.TunnelMTU(), nil)
-	devOpts.PacketFrontHeadroom = packetFrontHeadroom
-	devOpts.PacketRearHeadroom = packetRearHeadroom
-	clientEndpoint.deviceOptions = &devOpts
+	clientEndpoint.deviceOptions = newDeviceOptions(ctx, logger, clientEndpoint, options.IKEv2EndpointOptions, time.Duration(options.UDPTimeout), clientOptions.TunnelMTU(), nil)
+	clientEndpoint.deviceOptions.PacketFrontHeadroom = packetFrontHeadroom
+	clientEndpoint.deviceOptions.PacketRearHeadroom = packetRearHeadroom
 	client, err := ikev2.NewClient(clientOptions)
 	if err != nil {
 		return nil, err
@@ -175,9 +176,6 @@ func (c *ClientEndpoint) buildClientOptions(options option.IKEv2ClientEndpointOp
 		MTU:                  options.MTU,
 		Timing:               buildTimingOptions(options.IKEv2ProtocolOptions),
 		IncomingPacketHeadroom: func() int {
-			if c.device == nil {
-				return 0
-			}
 			return c.device.FrontHeadroom()
 		},
 		OnTunnelConfiguration: c.handleTunnelConfiguration,
@@ -212,7 +210,7 @@ func (c *ClientEndpoint) handleTunnelConfiguration(event ikev2.TunnelConfigurati
 	if err != nil {
 		return E.Cause(err, "build route set")
 	}
-	deviceConfiguration := ikev2transport.Configuration{
+	deviceConfiguration := device.Configuration{
 		MTU:     configuration.MTU,
 		Address: configuration.Addresses,
 	}
@@ -220,7 +218,7 @@ func (c *ClientEndpoint) handleTunnelConfiguration(event ikev2.TunnelConfigurati
 	if !c.deviceStarted || deviceConfiguration.MTU != c.deviceConfiguration.MTU || !slices.Equal(deviceConfiguration.Address, c.deviceConfiguration.Address) {
 		err = c.device.UpdateConfiguration(deviceConfiguration)
 		if err != nil {
-			c.deviceConfiguration = ikev2transport.Configuration{}
+			c.deviceConfiguration = device.Configuration{}
 			c.stateAccess.Unlock()
 			return E.Cause(err, "update device configuration")
 		}
@@ -324,7 +322,8 @@ func (c *ClientEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
 			c.cancelLoop()
 			return nil
 		})
-		tunnelDevice, err := ikev2transport.NewDevice(*c.deviceOptions)
+		c.deviceOptions.MemoryPressure = oomkiller.MemoryPressure(c.ctx)
+		tunnelDevice, err := device.New(*c.deviceOptions)
 		if err != nil {
 			return err
 		}
@@ -437,7 +436,7 @@ func (c *ClientEndpoint) PortMTU() uint32 {
 }
 
 func (c *ClientEndpoint) UpstreamPort() any {
-	return c.device.UpstreamPort()
+	return c.device
 }
 
 func (c *ClientEndpoint) AttachReturn(returnPath tun.Return) error {
@@ -449,7 +448,7 @@ func (c *ClientEndpoint) DetachReturn(returnPath tun.Return) error {
 }
 
 func (c *ClientEndpoint) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
-	return c.judgeFlow("", c.state.Load().configuration.Addresses, network, source, destination, firstPacket)
+	return c.judgeFlow(c.ctx, "", c.state.Load().configuration.Addresses, network, source, destination, firstPacket)
 }
 
 func (c *ClientEndpoint) NewDNSPacket(payload []byte, source M.Socksaddr, destination M.Socksaddr, writer N.PacketWriter) {
@@ -465,7 +464,7 @@ func (c *ClientEndpoint) WritePackets(packets [][]byte) error {
 	}
 	rejectedPackets, err := c.client.WriteDataPackets(packets)
 	if len(rejectedPackets) > 0 {
-		writeRejectedPackets(c.logger, rejectedPackets)
+		writeRejectedPackets(c.device, c.logger, rejectedPackets)
 	}
 	if E.IsMulti(err, ikev2.ErrClientNotReady) {
 		return E.New("endpoint is not ready yet")
@@ -483,7 +482,7 @@ func (c *ClientEndpoint) writePacketBuffers(packetBuffers []*buf.Buffer) error {
 	}
 	rejectedPackets, err := c.client.WriteDataPacketBuffers(packetBuffers)
 	if len(rejectedPackets) > 0 {
-		writeRejectedPackets(c.logger, rejectedPackets)
+		writeRejectedPackets(c.device, c.logger, rejectedPackets)
 	}
 	if E.IsMulti(err, ikev2.ErrClientNotReady) {
 		return nil

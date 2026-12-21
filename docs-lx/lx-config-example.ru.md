@@ -30,13 +30,13 @@ masquerade-сахар `id`/`ip`/`ib`, VLESS `encryption`, режим `balancer` 
         "build_overflow": "wait"                // дефолт: wait. wait | build
       },
       "buffers": {                              // любая сборка
-        "read_datagram_count": 8,               // дефолт: 128. 1–128 датаграмм на одно чтение из сокета
-        "send_by_mtu": true                     // дефолт: true. false = буферы чтения из стека по 64 КБ (диагностика)
+        "send_by_mtu": false,                   // дефолт: false = алгоритм апстрима. true = одиночный пакет читается в буфер по MTU
+        "receive_copy": "memory"                // дефолт: memory. auto (как в апстриме) | memory | speed
       },
       "connected_socket": true                  // дефолт: false. Подключённый сокет туннеля в режиме одного пира
     },
     "masque": {
-      "idle_timeout": "5m"                      // дефолт: выкл. Глобальное окно простоя masque-узлов без своего ключа
+      "idle_timeout": "5m"                      // дефолт: выкл. Глобальное окно простоя masque-узлов без своего ключа, на линии 1.15 и для masque-client
     },
     "trusttunnel": {
       "idle_timeout": "5m"                      // дефолт: 5m. Глобальное окно простоя trusttunnel-узлов без своего ключа; выключается только "0" в узле
@@ -236,9 +236,10 @@ masquerade-сахар `id`/`ip`/`ib`, VLESS `encryption`, режим `balancer` 
       "balancer": {                             // допустим только с mode: balancer
         "pool": 3,                              // по умолчанию: 3. 0/отсутствие → 3; эффективный = min(pool, #outbounds)
         "pool_tolerance": 0,                    // по умолчанию: 0 (мс). 0 = держать живой пул; >0 = топ-N по задержке с гистерезисом
-        "sticky_hash": ["process", "domain"]    // по умолчанию: ["process","domain"]. Компоненты:
-                                                //   process | domain | source_ip | dest_ip | dest_port.
-                                                //   ОТКЛЮЧИТЬ через sentinel ["none"] — никогда не пустой []
+        // по умолчанию: значение ниже. Компоненты:
+        //   process, domain, base_domain, source_ip, dest_ip, dest_port; A|B = первый непустой.
+        //   ОТКЛЮЧИТЬ через sentinel ["none"] — никогда не пустой []
+        "sticky_hash": ["process|source_ip", "base_domain|process|dest_ip"]
       }
     }
   ]

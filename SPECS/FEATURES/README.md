@@ -82,6 +82,7 @@ node, endpoint status and rule match counters. Build tag: `with_lx_command`.
 - [167 rule match counters](../TASKS/167-RULE_MATCH_COUNTERS/SPEC.md) — the core counts matches of every `route.rules` and `dns.rules` entry, and the traffic of routing rules, for the Rules tab of LxBox.
 - [172 ClearDNSCache RPC](../TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.md) — an RPC that clears the DNS cache in daemon mode, where the launcher has no `clash_api` to do it.
 - [174 rule set inspection](../TASKS/174-RULE_SET_INSPECT/SPEC.md) — libbox `InspectRuleSet` returns counters by condition kind and a trimmed tree of a rule set for a viewer window, without loading it into memory twice.
+- [189 refused connections](../TASKS/189-REFUSED_CONNECTIONS/SPEC.md) — the core remembers what a `reject` rule refused and hands it to clients in the connection stream.
 
 ### [007 URLTEST_BALANCE](007-URLTEST_BALANCE/FEATURE.md)
 
@@ -124,7 +125,7 @@ upstream `with_quic`.
 - [098 `lx` root config block](../TASKS/098-LX_ROOT_CONFIG_BLOCK/SPEC.md) — `lx.masque.idle_timeout` as the global default; a node's own key wins.
 - [107 comparison with upstream 1.15](../TASKS/107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.md) — research: upstream 1.15 added `masque-client` and `masque-server` on the same paths; its client does not work with WARP without three seams.
 - [108 unbounded waits](../TASKS/108-MASQUE_UNBOUNDED_WAITS/SPEC.md) — three silent hangs fixed: a remembered h2 never returned to h3, closing a stuck h2 tunnel waited for a TCP timeout, and the h3 CONNECT-IP answer was awaited without the dial context.
-- [110 MASQUE on the upstream transport](../TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md) — on the 1.15 line MASQUE runs on the upstream `masque-client` endpoint with the fork keys `profile` and `address`.
+- [110 MASQUE on the upstream transport](../TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md) — on the 1.15 line MASQUE runs on the upstream `masque-client` endpoint with the fork keys `profile`, `private_key` and `public_key`.
 - [121 h2 memory window in `auto`](../TASKS/121-MASQUE_AUTO_MEMORY_TTL/SPEC.md) — one random h3 failure no longer pins a node to h2 until restart; the memory of h2 is a time window that grows step by step.
 - [137 drainH3 leak](../TASKS/137-MASQUE_DRAINH3_LEAK/SPEC.md) — every apply in `lxd` left the old box alive, so after days the daemon on a router ate both CPU cores with no traffic.
 - [146 close wedge on a detour deadline](../TASKS/146-MASQUE_CLOSE_WEDGE_DETOUR_DEADLINE/SPEC.md) — `Box.Close` hung behind an h3 dial through a `detour` whose connection rejected read deadlines.
@@ -265,6 +266,15 @@ config works like a built-in one (groups, `urltest`, chains, status). Build tag:
 
 - No tasks yet.
 
+### [023 FAST_FAIL](023-FAST_FAIL/FEATURE.md)
+
+A real refusal instead of "connected, then dropped": a tunnel that cannot carry a connection by
+its settings (no address of the IP version, the destination outside `allowed_ips`) refuses it
+in the early pass, so the application moves to the next address itself. `lx.fast_fail` and the
+`tcp_lookahead` key of `sniff`; off by default. No build tag.
+
+- [187 `lx.fast_fail`](../TASKS/187-FAST_FAIL/SPEC.md) — the block, the `tcp_lookahead` key and the formal [ALGORITHM.md](../TASKS/187-FAST_FAIL/ALGORITHM.md), approved by the owner on 2026-12-19; the implementation is under way.
+
 ## Process features
 
 ### [001 BUILD_CI_CD](001-BUILD_CI_CD/FEATURE.md)
@@ -295,9 +305,9 @@ The register of what we fix in upstream code; every patch carries the condition 
 - [045 nil dialer crash with TLS disabled](../TASKS/045-TLS_DISABLED_NIL_DIALER_CRASH/SPEC.md) — Trojan and VLESS with `tls.enabled: false` crashed the process on the first dial.
 - [046 DNS hijack stalls the packet loop](../TASKS/046-DNS_HIJACK_PACKET_LOOP_STALL/SPEC.md) — one DNS server with a `detour` to a dead outbound froze all forwarding of the tunnel; the exchange moved out of the packet loop.
 - [047 early RPC nil router crash](../TASKS/047-EARLY_RPC_NIL_ROUTER_CRASH/SPEC.md) — a network change during `Box.Start()` crashed the process in `ResetNetwork`.
-- [048 gVisor handshake nil crash](../TASKS/048-GVISOR_HANDSHAKE_NIL_CRASH/SPEC.md) — an unreachable node with live SYN retransmits crashed gVisor; fixed in a third fork submodule.
+- [048 gVisor handshake nil crash](../TASKS/048-GVISOR_HANDSHAKE_NIL_CRASH/SPEC.md) — an unreachable node with live SYN retransmits crashed gVisor; fixed in a third fork submodule on the 1.14 line. On 1.15 gVisor is gone, and the submodule with it.
 - [050 urltest run survives restart](../TASKS/050-URLTEST_ZOMBIE_RUN_SURVIVES_RESTART/SPEC.md) — a URL test on a half-dead node hung forever and survived Stop and Start; three defects that only together caused it were fixed.
-- [052 netstack connect deadline](../TASKS/052-NETSTACK_CONNECT_DEADLINE/SPEC.md) — TCP dials through the gVisor netstack were the only path without a timeout and waited about 127 s; they now time out like the rest.
+- [052 netstack connect deadline](../TASKS/052-NETSTACK_CONNECT_DEADLINE/SPEC.md) — TCP dials through an endpoint's own userspace stack were the only path without a timeout and waited for the SYN schedule (about 63 s on `tun.Go`, 127 s of gVisor backoff on the 1.14 line); they now time out like the rest.
 - [053 REALITY minimum client version](../TASKS/053-REALITY_MIN_CLIENT_VER/SPEC.md) — REALITY nodes on Xray v26.7.11 and newer silently fell back to the decoy site; the client version is set in an upstream file.
 - [054 penalty and second attempt in `fastest`](../TASKS/019-URLTEST/HISTORY.md#task-054) — a change of upstream behaviour without an option: `fastest` reacts to failures to open real TCP and UDP connections.
 - [060 `lx.sniff_guard`](../TASKS/060-TLS_FRAGMENT_AUTO_ON_DETOUR/SPEC.md) — TLS outbounds through `detour` silently failed on some relays, which read the SNI and sent the connection by that name; the cause is the relay's setup, the protection is ours.
@@ -342,6 +352,11 @@ The register of what we fix in upstream code; every patch carries the condition 
 - [184 core restart keeps the previous instance](../TASKS/184-CORE_RESTART_RETAINS_INSTANCE/SPEC.md) — every core start in the same app process kept the previous instance, 9–10 MB each with ~1000 nodes; a stopped instance is now freed.
 - [185 OpenVPN inline material with CR line ends](../TASKS/185-OPENVPN_INLINE_PEM_CR/SPEC.md) — a certificate or key pasted as lines from a Windows file no longer stops the node with «failed to find any PEM data».
 - [186 idle limit for a half-closed TCP connection](../TASKS/186-TCP_HALF_CLOSE_IDLE_TIMEOUT/SPEC.md) — a connection one side of which had finished was held without a limit and piled up goroutines and memory; now 2 minutes without a byte close it.
+- [188 rules for connections from a tunnel peer to the device](../TASKS/188-HOST_INGRESS_RULES/SPEC.md) — on the 1.15 line they reached the device without asking `route.rules`, so a closed tunnel was open; the rules are now asked first.
+- [191 memory of a refused QUIC connection](../TASKS/191-QUIC_REFUSAL_MEMORY/SPEC.md) — a site banned by domain opened over QUIC when the browser repeated the refused attempt; now the repeats are refused until 30 seconds pass without one.
+- [193 order of incoming UDP packets in QUIC clients](../TASKS/193-QUIC_CLIENT_DATAGRAM_ORDER/SPEC.md) — Hysteria 2, TUIC and Hysteria handed the packets of a UDP burst to the application out of order; fixed in the fifth fork submodule `sing-quic`.
+- [194 Clash API delay test and the `certificate` section](../TASKS/194-CLASH_API_DELAY_CORE_CONTEXT/SPEC.md) — a panel's delay test no longer shows a node as dead when its test address uses a root from the config's `certificate` section.
+- [195 WARP's refusal of a roamed WireGuard session](../TASKS/195-WG_WARP_SESSION_REFUSAL/SPEC.md) — a WARP node was silent for 15–20 seconds after a return to Wi-Fi; the core reads WARP's 16-byte refusal and starts a new handshake at once. Checked against a live WARP; not on the emulator.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.md)
 

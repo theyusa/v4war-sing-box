@@ -82,6 +82,9 @@ CONNECT на h2) идёт под сроком 15 с — это значение 
 удовлетворяет `errors.Is(err, context.DeadlineExceeded)`, на h2 причина — таймаут сокета. Для
 lx.sniff_guard и то, и другое — таймаут, а не быстрый отказ: попытка не повторяется.
 
+На линии 1.15 тот же срок у outbound `masque`. Endpoint апстрима `masque-client` ограничивает
+открытие туннеля своим общим сроком 15 с (`C.TCPTimeout` в `transport/masque/client.go`).
+
 ## 3. Зона касания
 
 | Файл | Что |

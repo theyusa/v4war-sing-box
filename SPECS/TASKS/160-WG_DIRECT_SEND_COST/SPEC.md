@@ -110,7 +110,8 @@ buffer references, control data, address. That is a write of about 11 KiB of str
 datagram; on Cortex-A55 it costs more than encrypting the same packet.
 
 The code is designed for a TUN with batched reads, where the batch is full. In the core the
-tunnel stack is gVisor, which hands over one packet at a time, and the batch almost always holds
+tunnel stack is gVisor (the 1.14 line; on 1.15 `tun.Go`, and upstream already cleans up only the used
+messages, §2.2), which hands over one packet at a time, and the batch almost always holds
 one.
 
 The same happens on receive: for every read all 128 messages are prepared and cleaned up, while
@@ -152,6 +153,15 @@ hardware. It has its own record: [issue #81](https://github.com/Leadaxe/sing-box
 
 Upstream (`sagernet/wireguard-go`) stops zeroing the whole set on return — or the socket layer is
 replaced by another one.
+
+**Met on the 1.15 line.** `sagernet/wireguard-go` `dev` has it since `983dd16` (tailscale/wireguard-go
+PR #87, 2026-08-18): `messagePool.putMessages(msgs, usedMsgs)` zeroes only `(*msgs)[:usedMsgs]`. By
+owner decision of 2026-11-26, the merge of the fork's `lx-1.15` with that `dev` takes upstream's form
+and removes ours: the condition in `StdNetBind.putMessages` (`messageUntouched`) and `lx_messages.go`
+with their tests. Whether upstream's retry without coalescing still carries the segment list of the
+failed attempt ([issue #81](https://github.com/Leadaxe/sing-box-lx/issues/81)) is checked in that
+merge. The `lx` line keeps the insertion: its pin `afd160a` does not have the change.
+`lx.wg.connected_socket` (§3) stays ours on both lines: upstream has no counterpart.
 
 ## 3. Second cause: unconnected socket
 
@@ -251,6 +261,10 @@ Because of the first two points the fix goes behind a switch and is off by defau
   `off: the sockets are bound to port N, not the chosen M` when the port could not be pinned.
   A server that does not answer handshakes gives a disconnect line every few seconds, hence the
   debug level.
+
+- On line 1.15 `lx.wg.buffers.read_datagram_count` is deprecated and has no effect: upstream
+  reads a batch into one ~128 KiB buffer. Loading a config with it prints a deprecation warning
+  (`lx-wg-read-datagram-count`). The `read_datagram_count: 8` row in §1.1 describes the 1.14 line.
 
 ## 5. Decisions and rationale
 
@@ -362,7 +376,7 @@ Not done:
 - Everything is measured on loopback. Cleanup is CPU spent in Go and does not depend on the
   network card; the gain of the connected socket on a real card may differ.
 - The most expensive spot of the client in any mode is ACK processing in the gVisor inner TCP:
-  25–37 % of CPU. Not part of this task; it was noticed that the freer the CPU, the less often
+  25–37 % of CPU (measured on the 1.14 line; on 1.15 the inner TCP is `tun.Go`, not measured). Not part of this task; it was noticed that the freer the CPU, the less often
   the server sends ACKs (0.136 per packet now, 0.092 with both fixes).
 - A tunnel through `detour`, a tunnel with `listen_port` and the Tailscale endpoint are not
   affected.

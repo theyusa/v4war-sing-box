@@ -1,5 +1,3 @@
-//go:build with_gvisor
-
 // lx: SPEC 030 — the shutdown pre-pass. box.Close must close every WG/AWG UDP
 // socket before the endpoint scopes run, so the per-device Close drain
 // (stopping.Wait on the receive workers' ReadFrom) returns at once instead of
@@ -53,6 +51,9 @@ func newQuiesceTestEndpoint(t *testing.T) (*Endpoint, pause.Manager, uint16) {
 	if err != nil {
 		t.Fatalf("endpoint construction failed: %v", err)
 	}
+	if err = e.Initialize(nil); err != nil {
+		t.Fatalf("endpoint initialize failed: %v", err)
+	}
 	t.Cleanup(func() { _ = e.Close() })
 	for _, postStart := range []bool{false, true} {
 		if err = e.Start(postStart); err != nil {
@@ -60,8 +61,8 @@ func newQuiesceTestEndpoint(t *testing.T) (*Endpoint, pause.Manager, uint16) {
 		}
 	}
 	// device.Up runs off the tun device's EventUp, so the socket appears a beat
-	// after Start returns.
-	if !waitUDPPort(port, true, 2*time.Second) {
+	// after Start returns; under a loaded package run that beat can be long.
+	if !waitUDPPort(port, true, 10*time.Second) {
 		t.Fatalf("precondition: a started endpoint must hold its listen_port %d", port)
 	}
 	return e, pause.ManagerFromContext(ctx), port
@@ -122,7 +123,7 @@ func TestQuiesceForShutdownClosesSocket(t *testing.T) {
 	if !waitUDPPort(port, false, 2*time.Second) {
 		t.Fatalf("QuiesceForShutdown left the WireGuard socket on port %d open", port)
 	}
-	if e.device == nil {
+	if e.device.Load() == nil {
 		t.Fatal("QuiesceForShutdown must only bring the device down, not close it — Close owns the teardown")
 	}
 	if err := e.Close(); err != nil {
@@ -132,12 +133,10 @@ func TestQuiesceForShutdownClosesSocket(t *testing.T) {
 
 // A network wake after the pre-pass must not bring the device back Up: the box
 // is closing, and an Up would reopen the socket the pre-pass has just released.
-// The pauseSeq stamp stops only an event queued before the quiesce; this one
-// arrives after it. There is no "handler has run" mark on this line, so the
-// test watches the port for a second after the wake: a slow run can pass
-// without the check, but cannot fail with it. A lost ICMP reply reads as a
-// held port, so "held" counts only when three probes in a row agree, before
-// the quiesce (the device's own Up has run) and after the wake.
+// (On the 1.14 line the pauseSeq stamp stopped only an event queued before the
+// quiesce; this one arrives after it.) A lost ICMP reply reads as a held port,
+// so "held" counts only when three probes in a row agree, before the quiesce
+// (the device's own Up has run) and after the wake.
 func TestNetworkWakeAfterQuiesceKeepsSocketClosed(t *testing.T) {
 	e, manager, port := newQuiesceTestEndpoint(t)
 	if !udpPortHeldSure(port) {
@@ -148,13 +147,11 @@ func TestNetworkWakeAfterQuiesceKeepsSocketClosed(t *testing.T) {
 		t.Fatalf("precondition: QuiesceForShutdown releases port %d", port)
 	}
 	manager.NetworkPause()
+	waitNetworkPaused(t, e, true)
 	manager.NetworkWake()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if udpPortHeldSure(port) {
-			t.Fatalf("a network wake after QuiesceForShutdown reopened the WireGuard socket on port %d", port)
-		}
-		time.Sleep(20 * time.Millisecond)
+	waitNetworkPaused(t, e, false) // the handler has run, its Up included
+	if udpPortHeldSure(port) {
+		t.Fatalf("a network wake after QuiesceForShutdown reopened the WireGuard socket on port %d", port)
 	}
 }
 
@@ -167,17 +164,17 @@ func udpPortHeldSure(port uint16) bool {
 	return true
 }
 
-// Close after the pre-pass still runs the full teardown, and a pre-pass stamped
-// before Close never applies after it (the SPEC 071 latest-wins contract).
+// Close after the pre-pass still runs the full teardown, and a pre-pass queued
+// behind the state mutex finds no device once Close has released it.
 func TestQuiesceForShutdownThenCloseIsClean(t *testing.T) {
 	e, _, _ := newQuiesceTestEndpoint(t)
-	e.pauseOpAccess.Lock()
+	e.stateAccess.Lock()
 	e.QuiesceForShutdown() // queued behind the lock
-	e.pauseOpAccess.Unlock()
+	e.stateAccess.Unlock()
 	if err := e.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if e.device != nil {
+	if e.device.Load() != nil {
 		t.Fatal("Close must release the device")
 	}
 	// A second quiesce on a closed endpoint is a no-op.
@@ -190,7 +187,7 @@ func TestQuiesceForShutdownNilDevice(t *testing.T) {
 	e := &Endpoint{}
 	e.QuiesceForShutdown()
 	time.Sleep(50 * time.Millisecond)
-	if e.pauseSeq.Load() == 0 {
-		t.Fatal("QuiesceForShutdown must stamp pauseSeq so a stale pause event cannot undo it")
+	if e.QuiesceCountForTest() != 1 {
+		t.Fatal("QuiesceForShutdown must count the pre-pass even without a device")
 	}
 }
