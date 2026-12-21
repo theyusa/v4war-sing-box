@@ -20,7 +20,7 @@ func RegisterOutbound(registry *outbound.Registry) {
 }
 
 var (
-	_ N.Dialer        = (*Outbound)(nil)
+	_ N.Dialer         = (*Outbound)(nil)
 	_ adapter.Outbound = (*Outbound)(nil)
 )
 
@@ -35,6 +35,9 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	strategy, err := ParseStrategy(options.Args)
 	if err != nil {
 		return nil, err
+	}
+	if strategy.TFO {
+		options.DialerOptions.TCPFastOpen = true
 	}
 	outboundDialer, err := dialer.New(ctx, options.DialerOptions, true)
 	if err != nil {
@@ -59,6 +62,9 @@ func (o *Outbound) DialContext(ctx context.Context, network string, destination 
 	}
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
+		if !o.strategy.allows(destination.Port, conn.RemoteAddr()) {
+			return conn, nil
+		}
 		return wrapConn(conn, o.strategy), nil
 	default:
 		return conn, nil

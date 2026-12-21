@@ -11,3 +11,7 @@ func getsockoptInt(fd uintptr, level, opt int) (int, error) {
 func setsockoptInt(fd uintptr, level, opt, value int) error {
 	return syscall.SetsockoptInt(int(fd), level, opt, value)
 }
+
+func sendUrgent(fd uintptr, buf []byte) (int, error) {
+	return syscall.SendmsgN(int(fd), buf, nil, nil, syscall.MSG_OOB)
+}

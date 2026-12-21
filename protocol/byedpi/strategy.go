@@ -24,6 +24,8 @@ type offsetSpec struct {
 
 // Strategy holds the parsed CIADPI-compatible desynchronization options for an outbound.
 type Strategy struct {
+	filters
+
 	SplitOffsets    []offsetSpec
 	DisorderOffsets []offsetSpec
 	OOBOffsets      []offsetSpec
@@ -66,6 +68,9 @@ func ParseStrategy(rawArgs string) (*Strategy, error) {
 				i++
 				val = tokens[i]
 			}
+			if err := s.check(name, val); err != nil {
+				return nil, err
+			}
 			s.applyOption(name, val)
 			continue
 		}
@@ -80,6 +85,9 @@ func ParseStrategy(rawArgs string) (*Strategy, error) {
 						} else if i+1 < len(tokens) {
 							i++
 							val = tokens[i]
+						}
+						if err := s.check(longName, val); err != nil {
+							return nil, err
 						}
 						s.applyOption(longName, val)
 						break
@@ -156,13 +164,6 @@ func (s *Strategy) applyOption(name, val string) {
 	case "udp-fake":
 		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 && n <= 32 {
 			s.UDPFake = n
-		}
-	case "round":
-		if end := strings.TrimSpace(val); end != "" {
-			first := strings.SplitN(end, "-", 2)[0]
-			if n, err := strconv.Atoi(first); err == nil && n > 0 {
-				s.Rounds = n
-			}
 		}
 	case "mod-http":
 		for _, part := range strings.Split(val, ",") {

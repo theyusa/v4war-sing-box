@@ -3,18 +3,28 @@ package byedpi
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
 	"sort"
 	"sync"
 	"syscall"
+
+	N "github.com/sagernet/sing/common/network"
 )
+
+// Follow only transparent writers (e.g. route.trackedConn), never a tunnel or TLS layer.
+type socketWriter interface {
+	io.Writer
+	syscall.Conn
+}
 
 type desyncConn struct {
 	net.Conn
-	strategy   *Strategy
-	mu         sync.Mutex
-	roundCount int
-	ttlInit    bool
+	strategy    *Strategy
+	mu          sync.Mutex
+	roundCount  int
+	ttlInit     bool
+	hostAllowed bool
 }
 
 func wrapConn(conn net.Conn, strategy *Strategy) net.Conn {
@@ -33,6 +43,10 @@ func (c *desyncConn) Write(p []byte) (int, error) {
 	}
 	c.mu.Lock()
 	round := c.roundCount
+	if round == 0 {
+		c.hostAllowed = c.strategy.matchesHost(p)
+	}
+	allowed := c.hostAllowed
 	if round < c.strategy.Rounds {
 		c.roundCount++
 	}
@@ -42,6 +56,9 @@ func (c *desyncConn) Write(p []byte) (int, error) {
 	}
 	c.mu.Unlock()
 
+	if !allowed {
+		return c.Conn.Write(p)
+	}
 	if !ttlInit {
 		if tcpConn, ok := c.Conn.(*net.TCPConn); ok {
 			_ = tcpConn.SetNoDelay(true)
@@ -51,11 +68,14 @@ func (c *desyncConn) Write(p []byte) (int, error) {
 		}
 	}
 
-	if round >= c.strategy.Rounds || !matchesProto(c.strategy.Proto, p) {
+	if round+1 < c.strategy.first || round >= c.strategy.Rounds || !matchesProto(c.strategy.Proto, p) {
 		return c.Conn.Write(p)
 	}
 
 	payload := append([]byte(nil), p...)
+	if v := c.strategy.minor; v != nil && len(payload) >= 5 && payload[0] == 22 && payload[1] == 3 {
+		payload[2] = *v
+	}
 	payload = applyHTTPMods(payload, c.strategy.ModHTTP)
 	if len(c.strategy.TLSRecOffsets) > 0 {
 		payload = splitTLSRecords(payload, c.strategy.TLSRecOffsets)
@@ -82,7 +102,20 @@ func (c *desyncConn) Write(p []byte) (int, error) {
 		if cut <= start || cut >= len(payload) {
 			continue
 		}
-		if _, err := writeAll(c.Conn, payload[start:cut]); err != nil {
+		var err error
+		urgent := false
+		for _, spec := range c.strategy.OOBOffsets {
+			if pos, ok := resolveOffset(payload, spec); ok && pos == cut {
+				urgent = true
+				break
+			}
+		}
+		if urgent {
+			err = writeUrgent(c.Conn, payload[start:cut], c.strategy.OOBData)
+		} else {
+			_, err = writeAll(c.Conn, payload[start:cut])
+		}
+		if err != nil {
 			return 0, err
 		}
 		start = cut
@@ -188,6 +221,10 @@ func splitTLSRecords(payload []byte, specs []offsetSpec) []byte {
 	}
 	cut := 0
 	for _, spec := range specs {
+		// Absolute record offsets are relative to the TLS body, not its header.
+		if spec.anchor == anchorStart && spec.offset > 0 {
+			spec.offset += 5
+		}
 		if pos, ok := resolveOffset(payload[:5+recLen], spec); ok && pos > 5 && pos < 5+recLen {
 			cut = pos
 			break
@@ -294,6 +331,9 @@ func writeAll(conn net.Conn, data []byte) (int, error) {
 	written := 0
 	for written < len(data) {
 		n, err := conn.Write(data[written:])
+		if n == 0 && err == nil {
+			return written, io.ErrNoProgress
+		}
 		written += n
 		if err != nil {
 			return written, err
@@ -303,7 +343,8 @@ func writeAll(conn net.Conn, data []byte) (int, error) {
 }
 
 func setConnTTL(conn net.Conn, ttl int) (int, bool) {
-	scConn, ok := conn.(syscall.Conn)
+	writer, _ := N.UnwrapCountWriter(conn, nil)
+	scConn, ok := writer.(socketWriter)
 	if !ok {
 		return 0, false
 	}
@@ -356,6 +397,9 @@ func wrapPacketConn(pc net.PacketConn, strategy *Strategy) net.PacketConn {
 }
 
 func (c *desyncPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if !c.strategy.allows(0, addr) || len(c.strategy.Hosts) > 0 {
+		return c.PacketConn.WriteTo(p, addr)
+	}
 	key := ""
 	if addr != nil {
 		key = addr.String()
@@ -378,4 +422,41 @@ func (c *desyncPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		}
 	}
 	return c.PacketConn.WriteTo(p, addr)
+}
+
+// MSG_OOB marks only the final byte as urgent. Keep the caller's buffer intact.
+func writeUrgent(conn net.Conn, data []byte, marker byte) error {
+	writer, counters := N.UnwrapCountWriter(conn, nil)
+	sock, ok := writer.(socketWriter)
+	if !ok {
+		return syscall.EOPNOTSUPP
+	}
+	raw, err := sock.SyscallConn()
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, len(data)+1)
+	copy(buf, data)
+	buf[len(data)] = marker
+	var sendErr error
+	err = raw.Write(func(fd uintptr) bool {
+		n, e := sendUrgent(fd, buf)
+		if e == syscall.EAGAIN || e == syscall.EINTR {
+			return false
+		}
+		sendErr = e
+		if e == nil && n != len(buf) {
+			sendErr = io.ErrShortWrite
+		}
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if sendErr == nil {
+		for _, count := range counters {
+			count(int64(len(data)))
+		}
+	}
+	return sendErr
 }
