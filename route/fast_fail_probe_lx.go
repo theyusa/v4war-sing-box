@@ -47,11 +47,12 @@ const (
 // fastFailMarkLx is the mark of one outbound (PR2). It belongs to the outbound
 // object: an outbound created again starts unknown (PR7).
 type fastFailMarkLx struct {
-	outbound adapter.Outbound
-	state    fastFailMarkStateLx
-	at       time.Time
-	path     string
-	probing  bool
+	outbound   adapter.Outbound
+	state      fastFailMarkStateLx
+	at         time.Time
+	path       string
+	probing    bool
+	generation uint64
 	// noAnswer: the last probe got no answer over either family (PR4). The
 	// mark stays unknown; a retry goes after traffic, at most once in
 	// fastFailRetryLx, over one pair of addresses, the next one each time.
@@ -123,6 +124,7 @@ func (p *fastFailProbesLx) markLocked(outbound adapter.Outbound) *fastFailMarkLx
 		return mark
 	}
 	if mark.path != path {
+		mark.generation++
 		mark.state = fastFailMarkUnknownLx
 		mark.at = time.Time{}
 		mark.path = path
@@ -215,7 +217,7 @@ func (p *fastFailProbesLx) startLocked(mark *fastFailMarkLx) {
 	if mark.noAnswer {
 		pair = p.pair(mark.pair)
 	}
-	go p.run(mark, mark.path, pair)
+	go p.run(mark, mark.path, mark.generation, pair)
 }
 
 // pair is the retry pair number n: the n-th IPv6 and the n-th IPv4 address of
@@ -236,7 +238,7 @@ func (p *fastFailProbesLx) pair(n int) []netip.Addr {
 // answer goes over pair only; any answer to it starts the full probe at once,
 // and only the full probe decides. The result is dropped when the mark was
 // reset while the probe ran: it describes the network before the change.
-func (p *fastFailProbesLx) run(mark *fastFailMarkLx, path string, pair []netip.Addr) {
+func (p *fastFailProbesLx) run(mark *fastFailMarkLx, path string, generation uint64, pair []netip.Addr) {
 	outbound := mark.outbound
 	prefix := F.ToString("fast-fail: ipv6 probe through outbound/", outbound.Type(), "[", outbound.Tag(), "]: ")
 	var outcome fastFailProbeOutcomeLx
@@ -266,7 +268,7 @@ func (p *fastFailProbesLx) run(mark *fastFailMarkLx, path string, pair []netip.A
 	p.access.Lock()
 	defer p.access.Unlock()
 	mark.probing = false
-	if p.marks[outbound.Tag()] != mark || mark.path != path {
+	if p.markLocked(outbound) != mark || mark.path != path || mark.generation != generation {
 		return
 	}
 	if outcome.state == fastFailMarkUnknownLx {
