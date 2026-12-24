@@ -498,6 +498,9 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 				return r.preMatchFlow(ctx, &metadata, packetDestination, currentRule, action.Outbound)
 			}
 			result := r.preMatchFlow(ctx, &metadata, packetDestination, currentRule, action.Outbound)
+			if result.Action == adapter.PreMatchReject && result.PolicyRejected {
+				return result
+			}
 			if result.Action != adapter.PreMatchFlow {
 				return adapter.PreMatchResult{Action: adapter.PreMatchBypass}
 			}
@@ -625,6 +628,14 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
 	} else if metadata.Destination != packetDestination {
 		result.Destination = metadata.Destination.AddrPort()
 	}
+	for _, tracker := range r.trackers {
+		if policy, ok := tracker.(interface {
+			RejectFlow(adapter.InboundContext) bool
+		}); ok && policy.RejectFlow(*metadata) {
+			return adapter.PreMatchResult{Action: adapter.PreMatchReject, PolicyRejected: true}
+		}
+	}
+
 	metadata.OutboundChain = chain
 	metadataCopy := *metadata
 	result.NewTracker = func() tun.FlowTracker {

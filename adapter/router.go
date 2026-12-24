@@ -41,11 +41,12 @@ const (
 )
 
 type PreMatchResult struct {
-	Action      PreMatchAction
-	Outbound    Outbound
-	Destination netip.AddrPort
-	UDPTimeout  time.Duration
-	NewTracker  func() tun.FlowTracker
+	PolicyRejected bool
+	Action         PreMatchAction
+	Outbound       Outbound
+	Destination    netip.AddrPort
+	UDPTimeout     time.Duration
+	NewTracker     func() tun.FlowTracker
 }
 
 func JudgeFlow(router Router, metadata InboundContext, network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {

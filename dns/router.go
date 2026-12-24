@@ -1232,7 +1232,11 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 	}
 	ctx = exchangeCtx.ctx
 	if options.Transport == nil {
-		if hook := AdblockHookFromContext(r.ctx); hook != nil {
+		var packages []string
+		if exchangeCtx.metadata.ProcessInfo != nil {
+			packages = exchangeCtx.metadata.ProcessInfo.PackageNames
+		}
+		if hook := adblockHookForPackages(r.ctx, packages); hook != nil {
 			decision := hook.CheckDomain(exchangeCtx.metadata.Domain)
 			hook.RecordQuery(exchangeCtx.metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
 			if decision.Blocked {
@@ -1274,7 +1278,11 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
 	}
 	ctx = exchangeCtx.ctx
 	if options.Transport == nil {
-		if hook := AdblockHookFromContext(r.ctx); hook != nil {
+		var packages []string
+		if exchangeCtx.metadata.ProcessInfo != nil {
+			packages = exchangeCtx.metadata.ProcessInfo.PackageNames
+		}
+		if hook := adblockHookForPackages(r.ctx, packages); hook != nil {
 			decision := hook.CheckDomain(exchangeCtx.metadata.Domain)
 			hook.RecordQuery(exchangeCtx.metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
 			if decision.Blocked {
@@ -1357,7 +1365,11 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 	metadata.NamedDNSResponses = nil
 	metadata.DestinationAddressMatchFromResponse = false
 	if options.Transport == nil {
-		if hook := AdblockHookFromContext(r.ctx); hook != nil {
+		var packages []string
+		if metadata.ProcessInfo != nil {
+			packages = metadata.ProcessInfo.PackageNames
+		}
+		if hook := adblockHookForPackages(r.ctx, packages); hook != nil {
 			decision := hook.CheckDomain(metadata.Domain)
 			hook.RecordQuery(metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
 			if decision.Blocked {

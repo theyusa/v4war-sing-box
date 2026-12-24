@@ -103,3 +103,15 @@ func NewAdblockBlockedResponse(message *mDNS.Msg, responseType string) *mDNS.Msg
 		Question: append([]mDNS.Question(nil), message.Question...),
 	}
 }
+
+// adblockHookForPackages preserves compatibility with domain-only hooks
+// while allowing the embedding engine to exempt identified applications.
+func adblockHookForPackages(ctx context.Context, packages []string) AdblockHook {
+	hook := AdblockHookFromContext(ctx)
+	if policy, ok := hook.(interface {
+		IsPackageBypassed([]string) bool
+	}); ok && len(packages) > 0 && policy.IsPackageBypassed(packages) {
+		return nil
+	}
+	return hook
+}
