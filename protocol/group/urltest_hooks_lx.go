@@ -7,7 +7,7 @@ package group
 // logic behind those calls lives here and in the files of the specs:
 // SPEC 019/138 round_robin (urltest_pool_lx.go, urltest_balance_lx.go, urltest_rr_*_lx.go),
 // SPEC 020 probe gating, 050 cancellation, SPEC 168 penalties and the second
-// attempt (urltest_penalty_lx.go), the urgent switch (urltest_urgent_lx.go), SPEC 073 chain, SPEC 116 failover (urltest_failover_lx.go),
+// attempt (urltest_penalty_lx.go), the urgent switch (urltest_urgent_lx.go), SPEC 073 chain, SPEC 116 hold (urltest_hold_lx.go),
 // SPEC 125 tick (urltest_tick_lx.go), SPEC 139 guarded selection (urltest_selected_lx.go).
 
 import (
@@ -33,6 +33,9 @@ type lxURLTest struct {
 	balancer *balancer // SPEC 019 — nil outside the balancer mode
 	hold     bool      // SPEC 116 — the fastest node is held until it fails (tolerance: false)
 	ordered  bool      // SPEC 168 — failover: the first live member in the order of the list
+	// networkSignals counts the network change signals, those before the start of
+	// the group too: the counts of all groups of the core agree (N1).
+	networkSignals atomic.Uint64
 }
 
 // lxURLTestGroup is the lx state of URLTestGroup, embedded by value for the same reason.
@@ -52,7 +55,8 @@ type lxURLTestGroup struct {
 	penalties           penaltyBook
 	forcedRetestRunning atomic.Bool
 	lastForcedRetest    common.TypedValue[time.Time]
-	urgent              urgentRun // SPEC 168, S9, S10 — the run over every member in flight
+	urgent              urgentRun   // SPEC 168, S9, S10 — the run over every member in flight
+	rechecks            recheckBook // SPEC 019, K2 — the series of the members that were not ready
 }
 
 // --- URLTest ---------------------------------------------------------------------
@@ -102,6 +106,7 @@ func (s *URLTest) startLx(group *URLTestGroup) {
 	group.balancer = s.balancer                                                       // SPEC 019 — the health-check drives the pool through it
 	group.groupTag = s.Tag()                                                          // SPEC 020 — probe gating needs the group's own tag
 	group.policy = s.newModePolicy(group)                                             // SPEC 168 — the mode of the group
+	group.runs.signals = s.networkSignals.Load()                                      // SPEC 168, N1 — the signals before the start
 	s.rrStart(group)                                                                  // SPEC 019, SPEC 138 — the pool and its self-heal
 	s.warnOrderedUDP(group)                                                           // SPEC 168 — a failover member that cannot open UDP
 }
@@ -206,7 +211,8 @@ func (g *URLTestGroup) probeGatedLx() bool {
 //   - SPEC 125 — a quiet pause after a long tick run;
 //   - SPEC 019 v2 — round_robin uses a lazy, pool-bounded health-check that tests no
 //     more nodes than needed;
-//   - SPEC 116 — failover probes only the held nodes; a failure escalates to a full run.
+//   - SPEC 116 — the hold probes only the held nodes; a failure escalates to a full run;
+//   - SPEC 168 — failover probes the selected member and those above it.
 func (g *URLTestGroup) urlTestLx(ctx context.Context, force bool) (map[string]uint16, bool) {
 	if force {
 		return g.pol().forcedRun(ctx)
@@ -234,12 +240,13 @@ func (g *URLTestGroup) afterTestLx(force bool) {
 // manual test (SPEC 019, urltest_rr_run_lx.go). The members the run over every
 // member probes first (S1) are started before the others (testGroupMemberLx).
 func (g *URLTestGroup) testNodes(ctx context.Context, outbounds []adapter.Outbound, force bool) map[string]uint16 {
-	batch := g.rrBatchBegin(outbounds)
+	batch := g.rrBatchBegin(ctx, outbounds)
 	defer g.rrBatchEnd(batch)
 	ctx = withProbeAlive(ctx, g.probeHook(batch))
 	ctx = withProbeFailed(ctx, g.probeFailedHook(batch))
 	ctx = withFirstProbesLx(ctx, g.urgent.firstProbes(outbounds))
-	if !force { // SPEC 125 — freshness from the previous tick run, not a fixed interval
+	ctx = withRecheckGroupLx(ctx, g) // SPEC 019, K1 — a refused probe reaches the series of its member
+	if !force {                      // SPEC 125 — freshness from the previous tick run, not a fixed interval
 		return g.testNodesTick(ctx, outbounds)
 	}
 	return URLTestOutbounds(ctx, g.outbound, g.history, g.logger, outbounds, g.link, g.interval, force)

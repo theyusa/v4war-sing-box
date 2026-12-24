@@ -107,6 +107,18 @@ type Decision struct {
 	// PMTUDDisabled: a QUIC decision also turned disable_path_mtu_discovery
 	// from false to true, a second changed field (SPEC 165 М4).
 	PMTUDDisabled bool
+	// ChromeParrot: Effective is the packet size of the Chrome profile, which
+	// quic-go sends whatever is configured, not a limit.
+	ChromeParrot bool
+	// ParrotDisabled: a QUIC decision also turned disable_chrome_parrot from
+	// false to true.
+	ParrotDisabled bool
+}
+
+// FieldChanged reports that Field itself got another value: a decision can be
+// Changed by the switches beside an explicit value that stays.
+func (d Decision) FieldChanged() bool {
+	return d.Changed && !(d.Explicit && d.Effective == d.Configured)
 }
 
 // Apply is the mode table of SPEC 120 §2.3 for one field. configured is the
@@ -155,8 +167,8 @@ func (d Decision) String() string {
 	b.WriteString(d.Tag)
 	b.WriteByte(' ')
 	b.WriteString(d.Field)
-	if !d.Changed {
-		if d.Warning != "" {
+	if !d.FieldChanged() {
+		if !d.Changed && d.Warning != "" {
 			return d.Warning
 		}
 		b.WriteString(" ")
@@ -175,7 +187,12 @@ func (d Decision) String() string {
 	b.WriteString(" → ")
 	b.WriteString(strconv.Itoa(int(d.Effective)))
 	if d.Explicit {
-		b.WriteString(" clamped")
+		switch {
+		case d.ParrotDisabled: // in fill too: the value was not in force
+			b.WriteString(" replaced")
+		case !d.ChromeParrot:
+			b.WriteString(" clamped")
+		}
 	} else if d.Configured != 0 {
 		b.WriteString(" (default)")
 	}
@@ -185,20 +202,4 @@ func (d Decision) String() string {
 		b.WriteByte(')')
 	}
 	return b.String()
-}
-
-// ChainReason is the mtu_reason text for ChainInfo: the reason with the mode
-// prefix of SPEC 120 §4 (`clamped:` / `filled:` / `kept (explicit, fill)`).
-func (d Decision) ChainReason() string {
-	switch {
-	case d.Changed && d.Explicit:
-		return "clamped: " + d.Reason
-	case d.Changed:
-		return "filled: " + d.Reason
-	case d.Warning != "" && d.Reason != "":
-		return d.Reason + ": " + d.Warning
-	case d.Warning != "":
-		return d.Warning
-	}
-	return d.Reason
 }

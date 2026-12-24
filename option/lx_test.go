@@ -62,7 +62,7 @@ func TestLXBlockParsesEveryKey(t *testing.T) {
 			"buffers": {"read_datagram_count": 8, "send_by_mtu": true, "receive_copy": "speed"},
 			"connected_socket": true
 		},
-		"masque": {"idle_timeout": "2m"},
+		"masque": {"idle_timeout": "2m", "receive_queue": 512},
 		"trusttunnel": {"idle_timeout": "3m"}
 	}}`)
 	want := LXResolved{
@@ -79,7 +79,7 @@ func TestLXBlockParsesEveryKey(t *testing.T) {
 			ReceiveCopy:          LXWGReceiveCopySpeed,
 			ConnectedSocket:      true,
 		},
-		MASQUE:      LXMASQUEResolved{IdleTimeout: 2 * time.Minute},
+		MASQUE:      LXMASQUEResolved{IdleTimeout: 2 * time.Minute, ReceiveQueue: 512},
 		TrustTunnel: LXTrustTunnelResolved{IdleTimeout: 3 * time.Minute},
 		MTUAlign:    LXMTUAlignResolved{Mode: LXMTUAlignClamp},
 		Detour:      LXDetourResolved{MTUAlign: LXMTUAlignClamp, Strip: lxDetourStripCatalog()},
@@ -94,6 +94,7 @@ func TestLXBlockEmptyEqualsAbsent(t *testing.T) {
 	for _, content := range []string{`{}`, `{"lx": {}}`, `{"lx": {"wg": {}, "masque": {}, "trusttunnel": {}}}`,
 		`{"lx": {"wg": {"idle": {}, "buffers": {}}}}`,
 		`{"lx": {"wg": {"buffers": {"read_datagram_count": 128, "send_by_mtu": false, "receive_copy": "memory"}, "connected_socket": false}}}`,
+		`{"lx": {"masque": {"receive_queue": 0}}}`,
 	} {
 		options, resolved := mustResolveLX(t, content)
 		if !reflect.DeepEqual(*resolved, lxDefaults()) {
@@ -170,6 +171,8 @@ func TestLXBlockValidation(t *testing.T) {
 		{`{"lx":{"wg":{"buffers":{"read_datagram_count":-1}}}}`, "lx.wg.buffers.read_datagram_count must be between 1 and 128"},
 		{`{"lx":{"wg":{"buffers":{"read_datagram_count":129}}}}`, "lx.wg.buffers.read_datagram_count must be between 1 and 128"},
 		{`{"lx":{"masque":{"idle_timeout":"-1s"}}}`, "lx.masque.idle_timeout must be >= 0"},
+		{`{"lx":{"masque":{"receive_queue":-1}}}`, "lx.masque.receive_queue must be between 0 and 1024"},
+		{`{"lx":{"masque":{"receive_queue":1025}}}`, "lx.masque.receive_queue must be between 0 and 1024"},
 		{`{"lx":{"trusttunnel":{"idle_timeout":"-1s"}}}`, "lx.trusttunnel.idle_timeout must be >= 0"},
 	}
 	for _, tc := range cases {
@@ -224,6 +227,39 @@ func TestLXWGIdleTeardown(t *testing.T) {
 	_, off := mustResolveLX(t, `{"lx":{"wg":{"idle":{"suspend":"30s"}}}}`)
 	if off.WG.IdleTeardown != 0 || off.WG.IdleTeardownSet {
 		t.Fatalf("no reachable window, no teardown key → teardown off, got %+v", off.WG)
+	}
+}
+
+// lx.masque.receive_queue: absent and 0 are no queue, a value is taken as
+// written, anything but an integer fails by the key's name.
+func TestLXMASQUEReceiveQueue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		content   string
+		want      int
+		canonical string
+	}{
+		{`{}`, 0, `{}`},
+		{`{"lx":{"masque":{"idle_timeout":"5m"}}}`, 0, `{"lx":{"masque":{"idle_timeout":"5m0s"}}}`},
+		{`{"lx":{"masque":{"receive_queue":0}}}`, 0, `{}`},
+		{`{"lx":{"masque":{"receive_queue":32}}}`, 32, `{"lx":{"masque":{"receive_queue":32}}}`},
+		{`{"lx":{"masque":{"receive_queue":512}}}`, 512, `{"lx":{"masque":{"receive_queue":512}}}`},
+		{`{"lx":{"masque":{"receive_queue":1024}}}`, 1024, `{"lx":{"masque":{"receive_queue":1024}}}`},
+	} {
+		options, resolved := mustResolveLX(t, tc.content)
+		if resolved.MASQUE.ReceiveQueue != tc.want {
+			t.Fatalf("%s: receive queue %d, want %d", tc.content, resolved.MASQUE.ReceiveQueue, tc.want)
+		}
+		content, err := json.Marshal(options)
+		if err != nil || string(content) != tc.canonical {
+			t.Fatalf("%s: canonical form %s %v, want %s", tc.content, content, err, tc.canonical)
+		}
+	}
+	for _, value := range []string{`"512"`, `1.5`, `true`} {
+		_, err := decodeLXConfig(t, `{"lx":{"masque":{"receive_queue":`+value+`}}}`)
+		if err == nil || !strings.Contains(err.Error(), "lx.masque.receive_queue") {
+			t.Fatalf("receive_queue %s: %v", value, err)
+		}
 	}
 }
 
@@ -287,26 +323,6 @@ func TestLXResolveDoesNotWriteThrough(t *testing.T) {
 	}
 	if snapshot.LX.TrustTunnel != nil || snapshot.LX.WG.Idle.BuildMax != 2 || snapshot.LX.WG.Buffers != nil {
 		t.Fatalf("the copy must be canonical, got %+v", *snapshot.LX)
-	}
-}
-
-// MASQUE node idle_timeout: an explicit "0" must decode as present, so that it
-// can override the global default.
-func TestMASQUEIdleTimeoutZeroIsAValue(t *testing.T) {
-	t.Parallel()
-	var zero MASQUEOutboundOptions
-	if err := json.Unmarshal([]byte(`{"idle_timeout":"0"}`), &zero); err != nil {
-		t.Fatal(err)
-	}
-	if zero.IdleTimeout == nil || *zero.IdleTimeout != 0 {
-		t.Fatal(`an explicit "0" must decode as a present zero`)
-	}
-	var absent MASQUEOutboundOptions
-	if err := json.Unmarshal([]byte(`{}`), &absent); err != nil {
-		t.Fatal(err)
-	}
-	if absent.IdleTimeout != nil {
-		t.Fatal("an omitted idle_timeout must decode as absent")
 	}
 }
 
@@ -522,5 +538,19 @@ func TestLXWGSchema(t *testing.T) {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("schema lacks %s", fragment)
 		}
+	}
+}
+
+// lx: SPEC 197, D2 — the keys of the removed path probe are unknown fields.
+func TestMASQUEPathProbeKeysRemoved(t *testing.T) {
+	t.Parallel()
+	_, err := decodeLXConfig(t, `{"lx":{"masque":{"path_probe":{"targets":["10.0.0.1"]}}}}`)
+	if err == nil || !strings.Contains(err.Error(), "path_probe") {
+		t.Fatalf("lx.masque.path_probe: %v", err)
+	}
+	var options MASQUEClientEndpointOptions
+	err = json.UnmarshalContextDisallowUnknownFields(context.Background(), []byte(`{"path_probe":false}`), &options)
+	if err == nil || !strings.Contains(err.Error(), "path_probe") {
+		t.Fatalf("path_probe of an endpoint: %v", err)
 	}
 }

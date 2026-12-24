@@ -1,0 +1,391 @@
+package masque
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/sagernet/sing-box/common/lxmss"
+	transportHTTP "github.com/sagernet/sing-box/transport/http"
+	"github.com/sagernet/sing-box/transport/masque"
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/pipe"
+)
+
+const (
+	movableQueueLx  = 256
+	movableBufferLx = 2048
+	// carrierDrainLx is how long the last datagrams, the close of the
+	// connection among them, may take to leave through the carrier.
+	carrierDrainLx = time.Second
+	// carrierFlushLx is for the last of them to leave the buffer of HTTP/2,
+	// which a write does not wait for.
+	carrierFlushLx = 100 * time.Millisecond
+	// directLargeLx is how many large datagrams of the direct line are
+	// reported: the first decides (W2), the rest are for the journal.
+	directLargeLx = 5
+	// quicMinimumPacketLx is what QUIC takes for a smaller initial_packet_size.
+	quicMinimumPacketLx = 1200
+)
+
+// movableConnLx is the UDP socket under the main connection (lx: SPEC 204
+// ALGORITHM M5, O12). It starts inside the temporary tunnel (`carried`), then
+// sends from the direct line and reads both (`moving`), then is the direct line
+// alone (`direct`). QUIC above does not see the change.
+type movableConnLx struct {
+	server netip.AddrPort
+	local  netip.AddrPort // inside the temporary tunnel
+
+	// largestCarried is the size QUIC starts with. Above it are only its probes
+	// of the packet size: the carrier is a stream and would pass any, and the
+	// size found there would stay in force on the direct line.
+	largestCarried int
+
+	carrier     *masque.Client
+	carrierHTTP *transportHTTP.Client
+	upward      chan *buf.Buffer // to the carrier
+	released    chan struct{}    // the carrier is no longer needed
+	releaseOnce sync.Once
+	giveUp      *time.Timer // cuts a carrier that does not drain; set before released
+
+	received  chan movableDatagramLx
+	large     chan struct{} // closed with the first large datagram of the carrier
+	largeOnce sync.Once
+	// wide is the result of the wait for it (O5): WARP has measured the path
+	// before the move and chose large packets.
+	wide bool
+	// narrow is an opening for a line known to be narrow (O13): QUIC sees no
+	// large datagram of the carrier at all.
+	narrow bool
+
+	// directProven is closed with the first large datagram of the direct line,
+	// after directLarge has taken it (O9).
+	directProven chan struct{}
+	// directLarge takes the size of the first large datagrams read from the
+	// direct line (W2). The count belongs to the pump and then to the reader,
+	// one after the other.
+	directLarge      func(size int)
+	directLargeCount int
+
+	// line is the direct line in use, nil while the carrier is.
+	line atomic.Pointer[directLineLx]
+	// lastDirect tells where the last datagram able to hold an answer came
+	// from; written by the reader.
+	lastDirect atomic.Bool
+	settled    chan struct{} // closed once Read reads the line itself
+	reading    *directLineLx // the reader's alone: the line after settled
+
+	access       sync.Mutex // the deadline against settle
+	readDeadline time.Time
+	deadline     pipe.Deadline
+
+	boundAt   time.Time // set by bind
+	closed    chan struct{}
+	closeOnce sync.Once
+	onClose   func()
+}
+
+type movableDatagramLx struct {
+	payload []byte
+	direct  bool
+}
+
+type directLineLx struct {
+	net.Conn
+	pumped chan struct{} // closed when the pump has ended
+}
+
+func newMovableConnLx(server netip.AddrPort, local netip.AddrPort, initialPacketSize int) *movableConnLx {
+	return &movableConnLx{
+		server:         server,
+		local:          local,
+		largestCarried: max(initialPacketSize, quicMinimumPacketLx),
+		upward:         make(chan *buf.Buffer, movableQueueLx),
+		released:       make(chan struct{}),
+		received:       make(chan movableDatagramLx, movableQueueLx),
+		large:          make(chan struct{}),
+		directProven:   make(chan struct{}),
+		settled:        make(chan struct{}),
+		deadline:       pipe.MakeDeadline(),
+		closed:         make(chan struct{}),
+	}
+}
+
+func isClosedLx(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// carry hands the conn an open temporary tunnel.
+func (c *movableConnLx) carry(carrier *masque.Client, httpClient *transportHTTP.Client) {
+	c.carrier, c.carrierHTTP = carrier, httpClient
+	go c.loopUpward()
+}
+
+// loopUpward writes into the carrier, apart from the connection: a carrier that
+// stopped draining must not hold the send loop or the close of QUIC.
+func (c *movableConnLx) loopUpward() {
+	for {
+		select {
+		case packet := <-c.upward:
+			_ = c.carrier.WritePacketBuffers([]*buf.Buffer{packet}, false)
+		case <-c.released:
+			c.closeCarrier()
+			return
+		}
+	}
+}
+
+func (c *movableConnLx) closeCarrier() {
+	defer c.giveUp.Stop()
+	for {
+		select {
+		case packet := <-c.upward:
+			_ = c.carrier.WritePacketBuffers([]*buf.Buffer{packet}, false)
+		default:
+			time.Sleep(carrierFlushLx)
+			c.carrier.Close()
+			return
+		}
+	}
+}
+
+func (c *movableConnLx) releaseCarrier() {
+	c.releaseOnce.Do(func() {
+		if c.carrierHTTP != nil {
+			// Before the writer hears of it: it may be stuck in a write.
+			c.giveUp = time.AfterFunc(carrierDrainLx, c.carrierHTTP.ResetConnections)
+		}
+		close(c.released)
+	})
+}
+
+// The carrier delivers here (masque.ClientHandler).
+
+func (c *movableConnLx) UpdateConfiguration(configuration masque.Configuration) error { return nil }
+
+func (c *movableConnLx) FrontHeadroom() int { return 0 }
+
+func (c *movableConnLx) WriteInboundBuffers(packetBuffers []*buf.Buffer) error {
+	for _, packetBuffer := range packetBuffers {
+		if payload, matched := decodeUDP4Lx(packetBuffer.Bytes(), c.server, c.local); matched {
+			c.push(movableDatagramLx{payload: append([]byte(nil), payload...)})
+			if len(payload) >= lxmss.WideDatagram {
+				c.largeOnce.Do(func() { close(c.large) })
+			}
+		}
+		packetBuffer.Release()
+	}
+	return nil
+}
+
+func (c *movableConnLx) WaitWriteInboundBuffers(packetBuffers []*buf.Buffer) error {
+	return c.WriteInboundBuffers(packetBuffers)
+}
+
+// push drops the datagram when the reader is behind, as a socket does.
+func (c *movableConnLx) push(datagram movableDatagramLx) {
+	select {
+	case c.received <- datagram:
+	default:
+	}
+}
+
+// bind sends from conn from now on and reads it next to the carrier (O6).
+func (c *movableConnLx) bind(conn net.Conn) {
+	line := &directLineLx{Conn: conn, pumped: make(chan struct{})}
+	c.boundAt = time.Now()
+	c.line.Store(line)
+	if isClosedLx(c.closed) {
+		line.Close()
+	}
+	go c.pump(line)
+}
+
+func (c *movableConnLx) pump(line *directLineLx) {
+	defer close(line.pumped)
+	buffer := make([]byte, movableBufferLx)
+	for {
+		n, err := line.Read(buffer)
+		if err != nil {
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				continue // an ICMP answer to one datagram; the line may still work
+			}
+			return
+		}
+		c.countDirect(n)
+		c.push(movableDatagramLx{payload: append([]byte(nil), buffer[:n]...), direct: true})
+	}
+}
+
+func (c *movableConnLx) countDirect(size int) {
+	if size < lxmss.WideDatagram || c.directLargeCount == directLargeLx {
+		return
+	}
+	c.directLargeCount++
+	if c.directLarge != nil {
+		c.directLarge(size)
+	}
+	if c.directLargeCount == 1 {
+		close(c.directProven)
+	}
+}
+
+// readLine is Read once the conn is the direct line alone.
+func (c *movableConnLx) readLine(p []byte) (int, error) {
+	n, err := c.reading.Read(p)
+	c.countDirect(n)
+	return n, err
+}
+
+// unbind goes back to the carrier after a move that failed: the close of the
+// connection reaches the server through it. After settle there is no way back
+// and no need: the direct line works.
+func (c *movableConnLx) unbind() {
+	if isClosedLx(c.settled) {
+		return
+	}
+	line := c.line.Swap(nil)
+	if line != nil {
+		line.Close()
+	}
+}
+
+// settle ends the move (O7): the carrier is closed and Read reads the direct
+// line itself, without the pump and its copy of every datagram.
+func (c *movableConnLx) settle() {
+	line := c.line.Load()
+	_ = line.SetReadDeadline(time.Unix(1, 0))
+	<-line.pumped
+	c.access.Lock()
+	_ = line.SetReadDeadline(c.readDeadline)
+	close(c.settled)
+	c.access.Unlock()
+	c.releaseCarrier()
+}
+
+// The socket as QUIC sees it.
+
+func (c *movableConnLx) Read(p []byte) (int, error) {
+	if c.reading != nil {
+		return c.readLine(p)
+	}
+	for {
+		var datagram movableDatagramLx
+		select {
+		case datagram = <-c.received:
+		default:
+			select {
+			case datagram = <-c.received:
+			case <-c.settled:
+				// What the pump took before it ended is still ahead of the line.
+				select {
+				case datagram = <-c.received:
+				default:
+					c.reading = c.line.Load()
+					return c.readLine(p)
+				}
+			case <-c.closed:
+				return 0, net.ErrClosed
+			case <-c.deadline.Wait():
+				return 0, os.ErrDeadlineExceeded
+			}
+		}
+		if c.passes(datagram) {
+			return c.deliver(p, datagram), nil
+		}
+	}
+}
+
+// passes keeps the large datagrams of the carrier from QUIC once the direct line
+// is bound (O6), and from the start in an opening for a narrow line (O13): QUIC
+// would acknowledge them from the direct line, and the server would take their
+// size for one that line carries.
+func (c *movableConnLx) passes(datagram movableDatagramLx) bool {
+	return datagram.direct || len(datagram.payload) < lxmss.WideDatagram || !c.narrow && c.line.Load() == nil
+}
+
+func (c *movableConnLx) deliver(p []byte, datagram movableDatagramLx) int {
+	if len(datagram.payload) >= pathAnswerSizeLx {
+		c.lastDirect.Store(datagram.direct)
+	}
+	return copy(p, datagram.payload)
+}
+
+func (c *movableConnLx) Write(p []byte) (int, error) {
+	if isClosedLx(c.closed) {
+		return 0, net.ErrClosed
+	}
+	line := c.line.Load()
+	if line == nil {
+		if len(p) > c.largestCarried {
+			return len(p), nil // lost, as on a path that does not carry it
+		}
+		packet := buf.NewSize(masque.PacketHeadroom + udp4HeaderSizeLx + len(p))
+		packet.Resize(masque.PacketHeadroom, 0)
+		content := packet.Extend(udp4HeaderSizeLx + len(p))
+		copy(content[udp4HeaderSizeLx:], p)
+		encodeUDP4Lx(content, c.local, c.server)
+		select {
+		case c.upward <- packet:
+		default:
+			packet.Release()
+		}
+		return len(p), nil
+	}
+	n, err := line.Write(p)
+	if err != nil && !isClosedLx(c.settled) {
+		// The direct line is not proven yet: a refusal ends the move by its
+		// time, not the connection.
+		return len(p), nil
+	}
+	return n, err
+}
+
+func (c *movableConnLx) Close() error {
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		if c.onClose != nil {
+			c.onClose()
+		}
+		if line := c.line.Load(); line != nil {
+			line.Close()
+		}
+		c.releaseCarrier()
+	})
+	return nil
+}
+
+func (c *movableConnLx) LocalAddr() net.Addr {
+	return net.UDPAddrFromAddrPort(c.local)
+}
+
+func (c *movableConnLx) RemoteAddr() net.Addr {
+	return net.UDPAddrFromAddrPort(c.server)
+}
+
+func (c *movableConnLx) SetDeadline(t time.Time) error {
+	return c.SetReadDeadline(t)
+}
+
+func (c *movableConnLx) SetReadDeadline(t time.Time) error {
+	c.access.Lock()
+	defer c.access.Unlock()
+	c.readDeadline = t
+	if isClosedLx(c.settled) {
+		return c.line.Load().SetReadDeadline(t)
+	}
+	c.deadline.Set(t)
+	return nil
+}
+
+func (c *movableConnLx) SetWriteDeadline(t time.Time) error { return nil }

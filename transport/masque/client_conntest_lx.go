@@ -19,18 +19,29 @@ type tunnelOpenLx struct {
 
 type tunnelStateLx struct {
 	current atomic.Pointer[tunnelOpenLx]
+	started atomic.Bool // lx: SPEC 110 §15 — the loop is started, see MarkStartedLx
+	// dropped is set while the loop pauses after a working session ended with
+	// an error (lx: SPEC 110 §15, G10); guarded by Client.access.
+	dropped bool
 }
 
 func (s *tunnelStateLx) opened(vhttp string) {
 	s.current.Store(&tunnelOpenLx{at: time.Now(), vhttp: vhttp})
 }
 
-// tunnelOpenedLx records the opened tunnel and writes the journal line about
-// its HTTP version (lx: SPEC 110), once per session.
+// tunnelOpenedLx records the opened tunnel, writes the journal line about its
+// HTTP version (lx: SPEC 110) and tells the handler the version (lx: SPEC
+// 196), once per session.
 func (c *Client) tunnelOpenedLx(stream io.ReadWriteCloser) {
 	vhttp, fallbacks := c.httpClient.TunnelVersionLx(stream)
 	c.lxTunnel.opened(vhttp)
+	if vhttp != "h3" {
+		c.lxFailures.http3Failed(c.httpClient.HTTP3FailureLx()) // lx: SPEC 203
+	}
 	c.logger.Info(tunnelLineLx(vhttp, fallbacks))
+	if handler, ok := c.handler.(TunnelHandlerLx); ok { // lx: SPEC 196
+		handler.TunnelOpenedLx(vhttp)
+	}
 }
 
 // tunnelLineLx is "tunnel established over h2 (h3 failed: <error>)", without

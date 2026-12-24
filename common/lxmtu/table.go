@@ -31,8 +31,13 @@ const (
 	QUICMinPacketSize = 1200
 	QUICMaxPacketSize = 1452
 
-	// Tunnel defaults when `mtu` is absent.
-	DefaultWGMTU        = 1408
+	// Tunnel defaults when `mtu` is absent. A masque-client with `profile:
+	// cloudflare` arrives here with its own default already filled in (SPEC 196).
+	DefaultWGMTU = 1408
+	// DefaultAWGMTU is the default of a wireguard endpoint with AmneziaWG `s4`:
+	// with the padding 1408 overflows the path. transport/wireguard takes its
+	// default from here.
+	DefaultAWGMTU       = 1280
 	DefaultMASQUEMTU    = 1280
 	DefaultTailscaleMTU = 1280
 
@@ -74,7 +79,7 @@ func IPUDP(server string) int {
 // on nodes below.
 func IsTunnelType(typeName string) bool {
 	switch typeName {
-	case C.TypeWireGuard, C.TypeMASQUE, C.TypeMASQUEClient, C.TypeOpenVPNClient, C.TypeOpenConnect:
+	case C.TypeWireGuard, C.TypeMASQUEClient, C.TypeOpenVPNClient, C.TypeOpenConnect:
 		return true
 	}
 	return false
@@ -91,12 +96,16 @@ func IsQUICType(typeName string) bool {
 }
 
 // TunnelDefaultMTU is the mtu a tunnel type uses when the key is absent;
-// 0 when the default is not known to us (openvpn, openconnect).
-func TunnelDefaultMTU(typeName string) uint32 {
+// 0 when the default is not known to us (openvpn, openconnect). padding is the
+// AmneziaWG `s4` of a WireGuard node.
+func TunnelDefaultMTU(typeName string, padding uint32) uint32 {
 	switch typeName {
 	case C.TypeWireGuard:
+		if padding > 0 {
+			return DefaultAWGMTU
+		}
 		return DefaultWGMTU
-	case C.TypeMASQUE, C.TypeMASQUEClient:
+	case C.TypeMASQUEClient:
 		return DefaultMASQUEMTU
 	}
 	return 0
@@ -111,7 +120,7 @@ func TunnelOverhead(typeName, server string, padding uint32) (overhead int, ok b
 	switch typeName {
 	case C.TypeWireGuard:
 		return WGOverhead + int(padding) + IPUDP(server), true
-	case C.TypeMASQUE, C.TypeMASQUEClient:
+	case C.TypeMASQUEClient:
 		return MASQUEDatagramOverhead + IPUDP(server), true
 	}
 	return 0, false
@@ -155,15 +164,4 @@ func QUICClamp(limit int) (size int, raised bool) {
 		return QUICMaxPacketSize, false
 	}
 	return limit, false
-}
-
-// MASQUEOuterInitialPacketSize is the InitialPacketSize of the outer QUIC
-// connection of a masque outbound with the given (already aligned) mtu:
-// mtu + 51, clamped to the QUIC range (SPEC 120 §2.6).
-func MASQUEOuterInitialPacketSize(mtu uint32) uint16 {
-	if mtu == 0 {
-		mtu = DefaultMASQUEMTU
-	}
-	size, _ := QUICClamp(int(mtu) + MASQUEDatagramOverhead)
-	return uint16(size)
 }

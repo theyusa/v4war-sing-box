@@ -58,7 +58,10 @@ type ClientEndpoint struct {
 	stateAccess   sync.Mutex
 	deviceStarted bool
 	state         atomic.Pointer[clientState]
-	idleLx        *idleLx // lx: SPEC 110
+	idleLx        *idleLx       // lx: SPEC 110
+	tunnelMTU     atomic.Uint32 // lx: SPEC 196
+
+	handshakeDetour *handshakeDetourLx // lx: SPEC 204 — nil without handshake_detour
 }
 
 type clientState struct {
@@ -97,10 +100,11 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 	if err != nil {
 		return nil, err
 	}
-	outboundDialer = lxdatagram.ReadDeadlineDialer(lxdatagram.Dialer(ctx, tag, outboundDialer, logger)) // lx: SPEC 146, 150, 060
-	if options.UDPFragment == nil || *options.UDPFragment {                                             // lx: SPEC 028
+	outboundDialer = lxdatagram.ReadDeadlineDialer(quicDialerLx(ctx, tag, options, outboundDialer, logger)) // lx: SPEC 146, 150, 060, 204
+	if options.UDPFragment == nil || *options.UDPFragment {                                                 // lx: SPEC 028
 		outboundDialer = lxdatagram.OwnedSocketDialer(outboundDialer)
 	}
+	outboundDialer, pathWidth := newPathWidthLx(logger, options.Protocol, outboundDialer) // lx: SPEC 197
 	headers := options.Headers.Build()
 	authority := headers.Get("Host")
 	headers.Del("Host")
@@ -114,6 +118,15 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 			}
 		}
 	}
+	// lx:begin SPEC 204
+	handshakeDetour, err := newHandshakeDetourLx(ctx, logger, tag, options, authority, headers, outboundDialer)
+	if err != nil {
+		return nil, err
+	}
+	if handshakeDetour != nil {
+		outboundDialer, pathWidth, options.DisableVersionFallback = handshakeDetour, &handshakeDetour.wide, true
+	}
+	// lx:end SPEC 204
 	httpClient, err := http.NewClientWithTLS(ctx, logger, outboundDialer, options.ServerOptions, common.PtrValueOrDefault(options.TLS), options.DomainResolver, http.ClientOptions{
 		Authority:                  authority,
 		Username:                   options.Username,
@@ -128,9 +141,10 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 	if err != nil {
 		return nil, err
 	}
+	httpClient.SetWARPLx(options.WARP) // lx: SPEC 110
 	clientEndpoint := &ClientEndpoint{
 		endpointBase: endpointBase{
-			Adapter: endpoint.NewAdapterWithDialerOptions(C.TypeMASQUEClient, tag, []string{N.NetworkTCP, N.NetworkUDP, N.NetworkICMP}, options.DialerOptions),
+			Adapter: endpoint.NewAdapterWithDialerOptions(C.TypeMASQUEClient, tag, clientNetworks(options.NetworkList), options.DialerOptions),
 			router:  router,
 			logger:  logger,
 			system:  options.System,
@@ -140,6 +154,8 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 		dnsRouter: service.FromContext[adapter.DNSRouter](ctx),
 		mtu:       options.MTU,
 		onDemand:  options.OnDemand,
+
+		handshakeDetour: handshakeDetour, // lx: SPEC 204
 	}
 	clientEndpoint.state.Store(&clientState{})
 	clientEndpoint.deviceOptions = newDeviceOptions(ctx, logger, clientEndpoint, options.MASQUEEndpointOptions, time.Duration(options.UDPTimeout), nil)
@@ -154,12 +170,13 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
 		Address:              options.Address,
 		AdvertiseRoutes:      options.AdvertiseRoutes,
 		Handler:              clientEndpoint,
+		LX:                   masque.ClientLXOptions{WidePath: pathWidth, AroundOpen: handshakeDetour.around()}, // lx: SPEC 197, 204
 	}))
 	if err != nil {
 		httpClient.Close()
 		return nil, err
 	}
-	clientEndpoint.idleLx = newIdleLx(ctx, logger, clientEndpoint.client, options.OnDemand) // lx: SPEC 110
+	clientEndpoint.idleLx = newIdleLx(ctx, logger, clientEndpoint.client, options.OnDemand, (*time.Duration)(options.TunnelIdleTimeout)) // lx: SPEC 110
 	return clientEndpoint, nil
 }
 
@@ -177,7 +194,7 @@ func (c *ClientEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
 		c.deviceOptions = nil
 		scope.Add(c.client.Close)
 	case adapter.StartStatePostStart:
-		c.idleLx.start(scope) // lx: SPEC 110
+		c.postStartLx(scope) // lx: SPEC 110
 		c.client.Start()
 	}
 	return nil
@@ -187,7 +204,7 @@ func (c *ClientEndpoint) UpdateConfiguration(configuration masque.Configuration)
 	c.stateAccess.Lock()
 	defer c.stateAccess.Unlock()
 	err := c.device.UpdateConfiguration(device.Configuration{
-		MTU:     c.mtu,
+		MTU:     c.deviceMTULx(), // lx: SPEC 196
 		Address: configuration.Address,
 	})
 	if err != nil {
@@ -237,6 +254,7 @@ func (c *ClientEndpoint) FrontHeadroom() int {
 }
 
 func (c *ClientEndpoint) InterfaceUpdated(ctx context.Context) {
+	c.handshakeDetour.networkChanged() // lx: SPEC 204
 	c.client.RestartSession()
 }
 
@@ -269,6 +287,9 @@ func (c *ClientEndpoint) waitReady(ctx context.Context) error {
 }
 
 func (c *ClientEndpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {
+	if !slices.Contains(c.Network(), N.NetworkName(network)) {
+		return adapter.PreMatchReject
+	}
 	return adapter.PreMatchFlow
 }
 
@@ -337,6 +358,9 @@ func (c *ClientEndpoint) NewPacketConnectionEx(ctx context.Context, conn N.Packe
 }
 
 func (c *ClientEndpoint) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	if !slices.Contains(c.Network(), N.NetworkName(network)) {
+		return nil, E.New("masque: network disabled: ", network)
+	}
 	switch network {
 	case N.NetworkTCP:
 		c.logger.InfoContext(ctx, "outbound connection to ", destination)
@@ -361,6 +385,9 @@ func (c *ClientEndpoint) DialContext(ctx context.Context, network string, destin
 }
 
 func (c *ClientEndpoint) ListenPacketWithDestination(ctx context.Context, destination M.Socksaddr) (net.PacketConn, netip.Addr, error) {
+	if !slices.Contains(c.Network(), N.NetworkUDP) {
+		return nil, netip.Addr{}, E.New("masque: UDP disabled")
+	}
 	c.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	err := c.waitReadyTracedLx(ctx) // lx: SPEC 139
 	if err != nil {
@@ -403,6 +430,9 @@ func (c *ClientEndpoint) PreferredDomain(metadata *adapter.InboundContext, domai
 }
 
 func (c *ClientEndpoint) PreferredAddress(metadata *adapter.InboundContext, address netip.Addr) bool {
+	if !slices.Contains(c.Network(), N.NetworkName(metadata.Network)) {
+		return false
+	}
 	state := c.state.Load()
 	if !state.configured || !c.client.Ready() {
 		return false
@@ -417,4 +447,11 @@ func (c *ClientEndpoint) PreferredAddress(metadata *adapter.InboundContext, addr
 		protocol = uint8(header.ICMPv4ProtocolNumber)
 	}
 	return masque.RoutesContain(state.routes, address, protocol)
+}
+
+func clientNetworks(networkList option.NetworkList) []string {
+	if networkList == "" {
+		return []string{N.NetworkTCP, N.NetworkUDP, N.NetworkICMP}
+	}
+	return networkList.Build()
 }

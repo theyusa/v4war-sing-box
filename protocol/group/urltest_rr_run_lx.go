@@ -197,9 +197,11 @@ func (batch *rrBatch) leafAnswered(leaf string) bool {
 }
 
 // rrBatchBegin takes the leaves of the members a batch probes; nil outside
-// round_robin. A nested urltest member keeps its own rules: its leaves are not
-// taken, its own run answering counts as an answer of the batch.
-func (g *URLTestGroup) rrBatchBegin(outbounds []adapter.Outbound) *rrBatch {
+// round_robin. A nested urltest member that runs its own forced run (G2) keeps its
+// own rules: its leaves are not taken, its run answering counts as an answer of the
+// batch. The one request through it of a scheduled run (G1) is a probe of the
+// batch as any other: the batch takes the leaf the member points at.
+func (g *URLTestGroup) rrBatchBegin(ctx context.Context, outbounds []adapter.Outbound) *rrBatch {
 	if g.balancer == nil {
 		return nil
 	}
@@ -208,7 +210,9 @@ func (g *URLTestGroup) rrBatchBegin(outbounds []adapter.Outbound) *rrBatch {
 	for _, detour := range outbounds {
 		if nested, isURLTest := detour.(*URLTest); isURLTest {
 			batch.nested = append(batch.nested, nested)
-			continue
+			if !singleRequestLx(ctx) {
+				continue
+			}
 		}
 		if leaf := RealTag(detour, N.NetworkTCP); leaf != "" {
 			batch.leaves[leaf] = detour.Tag()
@@ -315,11 +319,21 @@ func withProbeFailed(ctx context.Context, onFailed func(leaf string)) context.Co
 	return context.WithValue(ctx, probeFailedKey{}, onFailed)
 }
 
-// probeFailedLx calls the hook of ctx, if any (SPEC 019).
-func probeFailedLx(ctx context.Context, leaf string) {
+// probeFailedLx takes the failed probe of a node of the batch, whose error is err:
+// the hook of ctx, if any (SPEC 019), and the series of a member that was not
+// ready (SPEC 019, K1).
+func probeFailedLx(ctx context.Context, leaf string, err error) {
+	probeFailedMemberLx(ctx, leaf, leaf, err)
+}
+
+// probeFailedMemberLx is probeFailedLx for the member tagged member, a group or a
+// node, whose leaf was leaf.
+func probeFailedMemberLx(ctx context.Context, member string, leaf string, err error) {
+	noteFailedLx(ctx, leaf)
 	if onFailed, _ := ctx.Value(probeFailedKey{}).(func(leaf string)); onFailed != nil {
 		onFailed(leaf)
 	}
+	probeRefusedLx(ctx, member, leaf, err)
 }
 
 // manualRunKey marks the context of the manual test of a group (URLTestGroup.URLTest,

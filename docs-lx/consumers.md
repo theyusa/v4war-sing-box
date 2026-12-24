@@ -1,8 +1,25 @@
 # Who uses sing-box-lx
 
-[Русская версия](consumers.ru.md)
+> 🌐 Русская версия: **[consumers.ru.md](consumers.ru.md)**.
 
 Projects that ship, embed or build on [sing-box-lx](https://github.com/Leadaxe/sing-box-lx), a client core based on sing-box with XHTTP, AmneziaWG, MASQUE / Cloudflare WARP, VLESS encryption, TrustTunnel, the `lxd` daemon and observability.
+
+Authors of clients: [moving a client from 1.14 to 1.15](#moving-a-client-from-114-to-115), [what changed between the 1.15 pre-releases](#what-changed-between-the-115-pre-releases).
+
+## Contents
+
+- [First-party consumers](#first-party-consumers)
+- [Projects built on sing-box-lx](#projects-built-on-sing-box-lx)
+  - [Clients and apps](#clients-and-apps)
+  - [Router scripts](#router-scripts)
+  - [Tools and compatible implementations](#tools-and-compatible-implementations)
+- [Moving a client from 1.14 to 1.15](#moving-a-client-from-114-to-115)
+  - [The config does not load](#the-config-does-not-load)
+  - [The config loads and works differently](#the-config-loads-and-works-differently)
+  - [The API and the AAR](#the-api-and-the-aar)
+  - [Building the core](#building-the-core)
+- [What changed between the 1.15 pre-releases](#what-changed-between-the-115-pre-releases)
+  - [`v1.15.0-lx.1-rc.10` after rc.9](#v1150-lx1-rc10-after-rc9)
 
 ## First-party consumers
 
@@ -10,13 +27,13 @@ Projects that ship, embed or build on [sing-box-lx](https://github.com/Leadaxe/s
 |---|---|---|
 | [singbox-launcher](https://github.com/Leadaxe/singbox-launcher) | desktop | the `sing-box` binary (bundled as `bin/sing-box`), optionally the `lxd` daemon |
 | [LxBox](https://github.com/Leadaxe/LxBox) | Android | `libbox.aar` and the `CommandClient` extensions |
-| OpenWrt routers | mips / musl builds | the binary as `lxd` with the installer scripts |
+| [OpenWrt installer scripts](../scripts-lx/openwrt/README.md) | routers | the static `linux-*` binary, run as `lxd` |
 
 ## Projects built on sing-box-lx
 
 Independent projects that ship, embed or build on this core. They are not maintained here; the list reflects their public repositories as of 2026-12-20.
 
-**Clients and apps**
+### Clients and apps
 
 | Project | What it is | How it uses sing-box-lx |
 |---|---|---|
@@ -49,7 +66,7 @@ Independent projects that ship, embed or build on this core. They are not mainta
 | [KVT](https://github.com/kostiashkaaa/KVT-client) | Windows client with split routing | bundles a pinned sing-box-lx release as a separate binary for AmneziaWG servers |
 | [meshbox](https://github.com/Petrenko-Daniil/meshbox) | client and server engine of MeshVPN, pre-alpha | embeds pinned sing-box-lx sources with its own patch series on top |
 
-**Router scripts**
+### Router scripts
 
 | Project | What it is | How it uses sing-box-lx |
 |---|---|---|
@@ -66,7 +83,7 @@ Independent projects that ship, embed or build on this core. They are not mainta
 | [Observatory / truba-proxy](https://github.com/wvoviiivovw/observatory) | network monitor and proxy orchestrator for OpenWrt | offers sing-box-lx (full and UPX builds) as one of its engines |
 | [KVN Link](https://github.com/denash-git/KVNLink) | web panel for Keenetic routers with Entware | installs, configures and updates sing-box-lx as its core |
 
-**Tools and compatible implementations**
+### Tools and compatible implementations
 
 | Project | What it is | Relation to sing-box-lx |
 |---|---|---|
@@ -88,3 +105,147 @@ Independent projects that ship, embed or build on this core. They are not mainta
 | [Throne](https://github.com/throneproj/Throne) | desktop client on its own sing-box fork, with an [Android version](https://github.com/throneproj/ThroneForAndroid) | does not ship this core; since 1.4.7 on desktop and 2.1.2 on Android it imports AmneziaWG endpoints in the sing-box-lx form, with the AmneziaWG keys at the top level of the endpoint, and names sing-box-lx in its source ([desktop](https://github.com/throneproj/Throne/blob/1.4.7/src/configs/outbounds/wireguard.cpp#L793), [Android](https://github.com/throneproj/ThroneForAndroid/blob/v2.1.2/app/src/main/java/io/nekohasekai/sagernet/outbound/types/WireGuard.kt#L986)): `jc` / `jmin` / `jmax`, `s1`–`s4`, `h1`–`h4`, `i1`–`i5` and the AmneziaWG 3.x set; the `ip` masquerade is skipped with a warning |
 
 Shipping this core and not listed? Open an issue with a link to the place where the dependency is pinned.
+
+## Moving a client from 1.14 to 1.15
+
+For authors of config generators and of code that calls the core's API. The 1.15 line ships as the pre-releases `v1.15.0-lx.1-rc.N`; the 1.14 line stays "Latest". The tables list only what a client that works with 1.14 has to change or will notice.
+
+`GetVersion` tells the lines apart: `apiVersion` is `4` on 1.14 and `6` on 1.15.
+
+### The config does not load
+
+| 1.14 | 1.15 | What the client does |
+|---|---|---|
+| WARP and MASQUE nodes in `outbounds`, `type: "masque"` | `unknown outbound type: masque`; the core does not convert the node | write a `masque-client` in `endpoints` with an explicit `profile: "cloudflare"`; the tag may stay the same, groups, rules and `detour` find an endpoint by it. Key by key: [migration table](protocols-transports.md#310-migrating-from-the-masque-outbound) |
+| `masque` in `lx.sniff_guard.nodes.outbound_type` | `unknown outbound type "masque"` | `masque-client` |
+| `lx.fast_fail: {"ip_version": …, "allowed_ips": …}` | `lx.fast_fail.ip_version is the form of the 1.14 line; here it is lx.fast_fail.auto.ip_version` | move the keys into `auto`: [`lx.fast_fail`](lx-block.md#lxfast_fail--a-refusal-to-the-app-when-an-outbound-cannot-deliver-the-connection) |
+| `"tailscale"` in `sniffer` of a `sniff` action | `unknown sniffer: tailscale` | `tailscale-disco`: [sniffers](lx-sniff.md#the-core-recognises-vpn-tunnels-and-calls) |
+| `fragment: true` and `record_fragment: true` in one `tls` block | `` `fragment` and `record_fragment` are mutually exclusive `` | keep one method, see the next table |
+
+**Options deprecated in 1.14 stop the `sing-box` binary.** Upstream removes them in 1.16. On 1.14 they give a warning; on 1.15 `sing-box run`, `check` and `lxd` log an error and exit unless the environment has `ENABLE_DEPRECATED_<NAME>=true`. `check` finds only a part of them: the rest is read at start. In the AAR they stay warnings in `GetDeprecatedNotes`, with `Impending` set. Replacements are in the [upstream migration guide](https://sing-box.sagernet.org/en/docs/migration/).
+
+| Option | `<NAME>` |
+|---|---|
+| a remote rule-set with `download_detour` | `LEGACY_RULE_SET_DOWNLOAD_DETOUR` |
+| a remote rule-set without `http_client`, in a config without `http_clients` and `route.default_http_client` | `IMPLICIT_DEFAULT_HTTP_CLIENT` |
+| `dns.independent_cache` | `INDEPENDENT_DNS_CACHE` |
+| `store_rdrc` in `cache_file` | `STORE_RDRC` |
+| address filters in DNS rules without response matching | `LEGACY_DNS_ADDRESS_FILTER` |
+| `rule_set_ip_cidr_accept_empty` in a DNS rule | `DNS_RULE_RULE_SET_IP_CIDR_ACCEPT_EMPTY` |
+| `strategy` in a DNS rule action | `LEGACY_DNS_RULE_STRATEGY` |
+| `acme` inside an inbound's `tls` | `INLINE_ACME_OPTIONS` |
+
+### The config loads and works differently
+
+| 1.14 | 1.15 | What the client does |
+|---|---|---|
+| `stack` of a `tun` inbound: `system`, `gvisor`, `mixed` | a deprecation warning; `gvisor` and `mixed` run on sing-tun's own stack, as without the key; `system` still works | do not write `stack` |
+| a tunnel peer opens a connection to the device itself: the service on the device sees the sender `127.0.0.1` | without `stack: "system"` the service sees the peer's tunnel address; `route.rules` decide as before | allow the tunnel's addresses in services that let in only `127.0.0.1`: [connections of a peer to the device](../SPECS/TASKS/188-HOST_INGRESS_RULES/SPEC.md) |
+| `fragment: true`, `record_fragment: true` in `tls` | load with a warning as `segment` and `record` | `"fragment": "segment"` or `"fragment": "record"`; there is also `disorder`: [ClientHello fragmentation](protocols-transports.md#53-clienthello-fragmentation) |
+| `tls_fragment: true`, `tls_record_fragment: true` in a rule action | the same warning | `"tls_fragment": "segment"` or `"record"` |
+| a number in `fallback_delay` of a rule action | a deprecation warning | a duration string, `"300ms"` |
+| `quic_session_receive_window` of a `naive` outbound | a deprecation warning | `connection_receive_window` |
+| `"protocol": "tailscale"` in a rule | loads and never matches | `tailscale-disco` |
+| `lx.fast_fail: true` checks tunnels by their settings | also turns on the IPv6 probe through the node and judges `direct`, `tailscale`, `socks` 4 and nodes that carry no UDP; IPv6 through a node not probed yet is refused | the probe is turned off by `"ipv6_probe": false` |
+| `lx.wg.buffers.send_by_mtu` is `true` by default | `false` by default; there is a new `receive_copy` | leave the keys out, or write the value you need: [`lx.wg`](lx-block.md#lxwg--wireguard--amneziawg-endpoints) |
+| `lx.wg.buffers.read_datagram_count` sets the read batch | does nothing, a deprecation warning | drop the key |
+| an `http` outbound speaks HTTP/1.1 and carries TCP only | with `tls` it offers HTTP/2 to the proxy first unless `path` or a `Host` header is set; it also takes UDP and asks the proxy for CONNECT-UDP | `version: 1` keeps HTTP/1.1; if the proxy cannot carry UDP, a `reject` rule for UDP before this node |
+
+### The API and the AAR
+
+| 1.14 | 1.15 | What the client does |
+|---|---|---|
+| `SubscribeLog` sends a ready colored line, separate values on request (`structured`, `StructuredLog`) | separate values always, `message` is the text alone; `SubscribeLogRequest` and `StructuredLog` are gone, the request is `Empty` | build the line from the fields: [`Log.Message`](lxd-grpc-api.md#message-field-reference) |
+| connections and DNS queries refused by a rule are not in the connection stream | come to a client that sets `includeRefused` (`IncludeRefused` in libbox) | handle the new event types: [refused connections](lxd-grpc-api.md#refused-connections-and-dns-queries) |
+| OpenVPN and OpenConnect state in two streams | `SubscribeVPNStatus` for all, IKEv2 and SSTP included; over gRPC the two old streams remain, in libbox only `SubscribeVPNStatus` is left | regenerate the gRPC client from the new proto: the messages of the login forms are renamed to `VPN…` |
+| — | `TailscaleReauthenticate`: a new login without logging out | optional |
+| the AAR is built by gomobile: lists are iterators, objects may be `null` | the AAR is built by sing-ffi: lists are arrays, objects come by value, an optional object has a `Has…` flag; `StringBox` and the iterators are gone | rewrite the calls and the handlers; the Java package is the same, `io.nekohasekai.libbox` |
+| `CommandClientOptions.addCommand(…)` | the `Commands` field | fill the list |
+| `TunOptions` is an interface with getters | an object with fields | read the fields in `openTun` |
+| — | `PlatformInterface` has two more methods, `usePlatformAutoRedirect` and `createAutoRedirect` | implement both; an app without its own auto-redirect returns `false` from the first |
+
+### Building the core
+
+| 1.14 | 1.15 | What the client does |
+|---|---|---|
+| the tags `with_gvisor` and `http2legacy` | gone from the tag set; new in the binaries: `with_ikev2`, `with_acme`, `with_ccm`, `with_ocm`, `with_cloudflared`, `with_usbip`; new in the AAR: `with_ikev2`, `with_sstp` | update the pinned list of tags: `make -f Makefile.lx lx-print-tags` |
+| `make lib_install`, `make lib_android` | `make -f Makefile.lx lx-libbox`, the AARs are in `build/ffi/` | the upstream target `lib_android` still exists but builds without the fork's tags; [what the build needs](lx-config.md#12-validate--build) |
+| five fork submodules and five `replace` lines in `go.mod` | four: `submodules/gvisor` is gone | a program that embeds the core as a Go module drops the `replace` of gVisor and points the others at the submodules of the pinned commit |
+
+## What changed between the 1.15 pre-releases
+
+For those already built with one 1.15 pre-release and moving to the next.
+
+### `v1.15.0-lx.1-rc.11` after rc.10
+
+The config and the API are the same; `apiVersion` is still `6`. The change is for `masque-client` nodes with `profile: cloudflare`.
+
+| rc.10 | rc.11 | What the client does |
+|---|---|---|
+| WARP did not accept the registration: `lastError` and the refusal of a connection hold `remote error: tls: unknown certificate` or `…registration-stale` | one text for every case: `WARP refused the registration: it is deleted, or the key is not its own: <cause>` | look for `WARP refused the registration` in `lastError` and offer to register the device again; if you looked for the old texts, they are still there, after the colon |
+| on such a refusal `http3Error` holds `HTTP/3 unavailable: … registration-stale` | `http3Error` stays as it was: HTTP/3 has not given way to HTTP/2 | take the reason from `lastError` |
+| WARP answered over HTTP/3 with an error, for example 403: the attempt failed | the tunnel comes up over HTTP/2 at once, the reason is in `http3Error`: `unexpected status: 403 Forbidden` | nothing; do not show `http3Error` as a failure while `state` is `up` |
+
+One refusal does not mean that the registration is gone for good: the core goes on trying. Before you replace the keys, check that
+`state` is not `up` and the refusal repeats. With `handshake_detour` the tag of the jump server stands before the text:
+`handshake through <tag>: WARP refused the registration: …` or `handshake detour <tag>: WARP refused the registration: …`.
+[What the log shows](masque-explained.md#34-what-the-log-shows).
+
+### `v1.15.0-lx.1-rc.10` after rc.9
+
+There is one new config key, `handshake_detour` (below); existing configs load. `apiVersion` is still `6`.
+
+| rc.9 | rc.10 | What the client does |
+|---|---|---|
+| the state of a WARP node is only in the log | `GetMasqueStatus(tag)` in gRPC and libbox | show it in the card of a `masque-client` node, the fields are below |
+| a connection through `masque-client`, `openvpn-client`, `openconnect`, `ikev2-client`, `sstp-client` gets `endpoint is not ready yet` at once while the tunnel is coming up | the connection waits for the tunnel, up to 15 s; the refusal comes when an attempt has failed or the 15 s are over: [who waits and for how long](lx-connection-path.md#while-a-tunnel-is-coming-up-a-connection-waits) | drop your own pause before the first request after the start, if there was one; show `endpoint is not ready yet` on a connection as an error |
+| a delay test of a tunnel node that is still coming up returns "not ready" | the same; but a `urltest` group checks such a node again 5, 15 and 30 seconds later, and its delay appears in the group stream | do not take a node for dead by the first "not ready"; repeat your own test (`URLTestOutbound`) yourself, the core does not |
+| the selection of a group after a start or a network change stays until the scheduled check | it may change 5, 15 or 30 seconds later: [in which modes](lx-urltest.md#5-how-a-group-checks-its-nodes) | read the selected node from the group stream |
+| WARP waits 5 seconds for HTTP/3, then drops it and goes over HTTP/2 | after 3 seconds HTTP/2 starts next to it, the first answer opens the tunnel | nothing; `transport` shows the version |
+| `GetOutboundConfig` of a QUIC node returns up to two `mtu_align` change records | up to three: `disable_chrome_parrot` is new | do not rely on two records |
+
+**The fields of `GetMasqueStatus`** (lower case in gRPC, `state`; in libbox `State`, `HTTP3Error`):
+
+| Field | What it holds |
+|---|---|
+| `state` | `connecting` — the tunnel is coming up; `up` — it is open; `down` — an attempt failed or the tunnel dropped, the pause is running; `asleep` — it sleeps without traffic and wakes on use |
+| `transport`, `connectedSinceUnix` | the HTTP version (`h3`, `h2`, `h1`) and the time of opening; filled only with `up` |
+| `lastError`, `lastErrorUnix` | the last error of the tunnel; it stays after the tunnel is up again, so compare its time with `connectedSinceUnix` |
+| `http3Error`, `http3ErrorUnix` | why HTTP/3 gave way to HTTP/2, for example `HTTP/3 unavailable: no answer in 3s` |
+
+Ask it while the card of the node is open and after a failed delay test: `connecting` means "still coming up", with `down`
+the reason is in `lastError`. `asleep` is not an error. The call neither opens nor wakes the tunnel. In detail:
+[field reference](lxd-grpc-api.md#message-field-reference).
+
+**Log lines**, if the client parses or shows them:
+
+- the reason of a fallback to HTTP/2 is `tunnel established over h2 (h3 failed: HTTP/3 unavailable: no answer in 3s)`:
+  [all the lines of WARP](masque-explained.md#34-what-the-log-shows);
+- `urltest: <group> <node> is not ready, rechecks follow`, then `… is ready: <delay>` or `… is still not ready, it waits for the next run`;
+- `mtu_align: <node> chrome parrot turned off: …` and `… chrome parrot packet of … bytes does not fit …`:
+  [the packet size of Hysteria2](lx-block.md#lxdetourmtu_align--path-mtu--packet-size-alignment).
+
+#### Opening WARP through another node: `handshake_detour`
+
+There is one new config key, `handshake_detour`; existing configs load. `apiVersion` is still `6`.
+
+| rc.9 | rc.10 | What the client does |
+|---|---|---|
+| a WARP node gives the exit country of the user's own network | with `handshake_detour` on a `masque-client` node the tunnel is opened through another node, the jump server, and the exit country is that node's: [how it works and what it costs](protocols-transports.md#313-opening-through-another-node--handshake_detour) | offer a choice of a node in the settings of a WARP node; warn that this node is needed on every opening of the tunnel |
+| `GetMasqueStatus` does not tell which node opened the tunnel | the field `handshakeDetour` (in libbox `HandshakeDetour`): the tag of that node while `state` is `up`, empty otherwise and without the key | show it in the card of the node |
+| the tunnel opens in about 0.3 s | with the key about 1 s, on a line that does not pass large packets about 3 s, about 10 s at worst; `state` is `connecting` all that time, a failed attempt gives `down` | do not take a long `connecting` for a failure |
+
+**The key** `handshake_detour` is a string: the tag of an outbound, a group or an endpoint of the same config. It works only
+together with `profile: cloudflare`. The config does not load when:
+
+| Case | Text |
+|---|---|
+| no `profile: cloudflare` | `handshake_detour requires profile: cloudflare` |
+| `detour` on the same node | `handshake_detour conflicts with detour: the traffic of the node goes directly` |
+| `version` is 1 or 2 | `handshake_detour requires HTTP/3: remove version …` |
+| `server` is an IPv6 address | `handshake_detour requires an IPv4 server: …` |
+| the tag names nothing | `handshake_detour: unknown outbound/endpoint tag: …` |
+| the tag is the node itself, or the path of that node goes through it | `handshake_detour is the endpoint itself`, `handshake_detour goes through the endpoint itself: a -> b -> warp` |
+
+Whoever deletes or renames a node has to change its tag in `handshake_detour` too. The status does not show that the line
+passes no large packets; the log has an INFO line about it. The reasons of a failed opening are in `lastError`.

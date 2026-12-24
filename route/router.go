@@ -24,8 +24,6 @@ import (
 	"github.com/sagernet/sing/contrab/maphash"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/pause"
-
-	"golang.org/x/sync/semaphore" // lx: SPEC 046 dns-hijack-async
 )
 
 var (
@@ -79,15 +77,11 @@ type Router struct {
 	referenceLx          atomic.Pointer[referenceSnapshotLx]
 	endpoint             adapter.EndpointManager
 	// lx:end idle-suspend
-	// lx:begin dns-hijack-async
-	// SPEC 046. Bounds concurrent hijacked-DNS exchanges: HijackDNSPacket runs
-	// them off the stack packet loop, and the semaphore caps the goroutines the
-	// loop can spawn while a transport dial hangs (dead detour).
-	dnsHijackSem *semaphore.Weighted
-	// lx:end dns-hijack-async
 	ruleHits []atomic.Uint64 // lx: SPEC 167 — one match counter per route.rules entry
 	// lx: SPEC 187 — the resolved lx.fast_fail, read once
 	fastFailLx option.LXFastFailResolved
+	// lx: SPEC 187 — the IPv6 probe marks, nil while ipv6_probe is off
+	fastFailProbeLx *fastFailProbesLx
 	// lx: SPEC 191 — QUIC connections refused by a rule
 	udpRefusalsLx udpRefusalMemoryLx
 }
@@ -122,7 +116,6 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.Route
 		idleTeardown:           lxWG(ctx).IdleTeardown,                            // lx: SPEC 020/098 level 3 (default = reachable window, explicit "0" = off)
 		idleTeardownSet:        lxWG(ctx).IdleTeardownSet,                         // lx: SPEC 020/098 — "0" is a value, not an absence
 		endpoint:               service.FromContext[adapter.EndpointManager](ctx), // lx: SPEC 020 — idle tick iterates endpoints
-		dnsHijackSem:           semaphore.NewWeighted(dnsHijackConcurrencyLimit),  // lx: SPEC 046
 		fastFailLx:             fastFailFromContextLx(ctx),                        // lx: SPEC 187
 	}
 }
@@ -140,6 +133,8 @@ func (r *Router) Initialize(rules []option.Rule, ruleSets []option.RuleSet) erro
 		r.rules = append(r.rules, rule)
 	}
 	r.initRuleHits() // lx: SPEC 167
+	// lx: SPEC 187 — the IPv6 probe of lx.fast_fail
+	r.initFastFailLx()
 	for i, options := range ruleSets {
 		for _, tag := range options.Tag {
 			if _, exists := r.ruleSetMap[tag]; exists {

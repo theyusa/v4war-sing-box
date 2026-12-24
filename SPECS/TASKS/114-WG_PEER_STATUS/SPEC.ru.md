@@ -7,12 +7,24 @@
 | Поле | Значение |
 |------|----------|
 | Тип | F (feature) — состояние WG/AWG-endpoint'а и каждого его пира по унарному запросу `GetWireGuardStatus(tag)` |
-| Статус | D — в релизах с `v1.14.2-lx.12`, статус по сессиям — с `v1.14.4-lx.27`; юниты, живой юнит на паре endpoint'ов и стенд на двух бинарях зелёные; на устройстве (LxBox, лаунчер) не проверялось |
+| Статус | D (done) — в релизах с `v1.14.2-lx.12`, статус по сессиям — с `v1.14.4-lx.27`; юниты, живой юнит на паре endpoint'ов и стенд на двух бинарях зелёные; на устройстве (LxBox, лаунчер) не проверялось |
 | Build-tag | ядро (`adapter`, `transport/wireguard`, `protocol/wireguard`) — без тега, без вызова ничего не делает; RPC, libbox-вызов и CLI — `with_lx_command`; живой юнит — без тега на линии 1.15 |
 | Связано | [FEATURE 006](../../FEATURES/006-OBSERVABILITY/FEATURE.ru.md), [FEATURE 008](../../FEATURES/008-ENERGY/FEATURE.ru.md) (сон и тумблер), [097](../097-LAZY_WG_DEVICE_BUILD/SPEC.ru.md) (`endpointState`), [106](../106-WG_ENDPOINT_TOGGLE/SPEC.ru.md) (тумблер, `disabled`), [020](../020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.ru.md) (сон по простою), [071](../071-WG_BIND_DIAL_PAUSE_DEADLOCK/SPEC.ru.md) (пауза сети), [115](../115-TAILSCALE_PEER_PATH_STATUS/SPEC.ru.md) (тот же паттерн для Tailscale) |
 | Собрана из | [114](HISTORY.md#task-114) (2026-10), [145](HISTORY.md#task-145) (2026-11) |
 
 Задача собирает всё, что делалось по статусу пиров WG/AWG: сам вызов `GetWireGuardStatus` ([114](HISTORY.md#task-114)) и статус по сессиям после выключения, сна и паузы сети ([145](HISTORY.md#task-145), меняет контракт 114 §2.1–2.3). Новые правки области идут сюда же: новое поведение — правкой этого SPEC.md и записью в [HISTORY.md](HISTORY.md), а не новым номером (решение владельца 2026-12-08).
+
+## Оглавление
+
+- [1. Что делает ядро](#1-что-делает-ядро)
+- [2. Сессия пира](#2-сессия-пира)
+- [3. Контракт RPC](#3-контракт-rpc)
+- [4. Как устроено](#4-как-устроено)
+- [5. Потребителям](#5-потребителям)
+- [6. Границы](#6-границы)
+- [7. Чем проверено](#7-чем-проверено)
+- [8. Зона конфликтов при синке](#8-зона-конфликтов-при-синке)
+- [9. Открыто](#9-открыто)
 
 ## 1. Что делает ядро
 
@@ -96,17 +108,17 @@ message PeerStatus {
 
 ### 3.6. libbox
 
-`CommandClient.GetWireGuardStatus(tag) (*WireGuardEndpointStatus, error)`. У объекта `EndpointTag`, `EndpointState`, `IdleSinceSeconds` и `Peers() PeerStatusIterator` (gomobile не передаёт срезы структур). `PeerStatus` несёт те же семь полей: `PublicKey`, `Endpoint`, `LastHandshakeUnix`, `RxBytes`, `TxBytes`, `SessionRxBytes`, `SessionTxBytes`.
+`CommandClient.GetWireGuardStatus(tag) (WireGuardEndpointStatus, error)`. У структуры `EndpointTag`, `EndpointState`, `IdleSinceSeconds` и `Peers []PeerStatus` (на линии 1.14, где libbox собирает gomobile, — объект с итератором `Peers()`). `PeerStatus` несёт те же семь полей: `PublicKey`, `Endpoint`, `LastHandshakeUnix`, `RxBytes`, `TxBytes`, `SessionRxBytes`, `SessionTxBytes`.
 
 ### 3.7. CLI
 
-`sing-box api peers [тег]` (`--url` или `BOX_API_URL`, `--secret` или `BOX_API_SECRET`). Колонки: `ENDPOINT STATE PEER ADDRESS HANDSHAKE RX (TOTAL) TX (TOTAL)` — байты сессии, в скобках итог устройства. Без тега команда обходит все узлы, у которых `GetOutbounds` показывает непустой `endpointState`, и зовёт `GetWireGuardStatus` по каждому. Ключ в `PEER` сокращён как в логах wireguard-go (символы 0–3 и 39–42 base64, `fIrJ…Gmz4`). Хендшейка нет — `never`. Endpoint без устройства — строка с `-` в колонке пира. Ошибка gRPC по любому тегу прерывает команду.
+`sing-box api peers [тег]` (`--url` или `BOX_API_URL`, `--secret` или `BOX_API_SECRET`). Колонки: `ENDPOINT STATE PEER ADDRESS HANDSHAKE RX (TOTAL) TX (TOTAL)` — байты сессии, в скобках итог устройства. Без тега команда обходит узлы, которые `GetOutbounds` отдаёт с типом `wireguard` (WG и AWG; у endpoint'а Tailscale `endpointState` тоже есть, но пиров WG нет), и зовёт `GetWireGuardStatus` по каждому. Ключ в `PEER` сокращён как в логах wireguard-go (символы 0–3 и 39–42 base64, `fIrJ…Gmz4`). Хендшейка нет — `never`. Endpoint без устройства — строка с `-` в колонке пира. Ошибка gRPC по любому тегу прерывает команду.
 
 ## 4. Как устроено
 
 - Источник — `device.IpcGet()`; сабмодуль wireguard-go и амнезия-код не меняются, правка в нашем слое `transport/wireguard`.
 - `transport/wireguard/peer_status_lx.go`: `PeerStatuses()` читает дамп под `stateAccess` (тем же мьютексом `Close` и `Teardown` освобождают устройство), разбирает блоки пиров, применяет сессию и пересортировывает по конфигу. Строки уровня устройства (`private_key`, AWG-ручки) идут до первого `public_key` и не читаются, `preshared_key` пропускается: секреты наружу не попадают.
-- `transport/wireguard/peer_session_lx.go`: флаг `down` и снимок (момент начала, rx/tx по ключу пира). `markSessionDown` — после `Down` живого устройства, `markSessionUp` — перед `Up`, `resetSession` — в `Teardown`; `applySession` переписывает разобранный дамп в вид сессии. Вызовы помечены `// lx: SPEC 145` в `endpoint.go`: `Suspend`, `Resume`, `Teardown` ([145 §3](HISTORY.md#task-145)); и обработчик паузы: на линии 1.14 обе ветки `applyPauseEvent`, на 1.15 обе ветки апстримного `updateNetworkPause`.
+- `transport/wireguard/peer_session_lx.go`: флаг `down` и снимок (момент начала, rx/tx по ключу пира). `markSessionDown` — после `Down` живого устройства, `markSessionUp` — перед `Up`, `resetSession` — в `Teardown`; `applySession` переписывает разобранный дамп в вид сессии. Вызовы помечены `// lx: SPEC 145` в `endpoint_suspended_lx.go`, `endpoint_lazy_lx.go` и `endpoint.go`: `Suspend`, `Resume`, `Teardown` ([145 §3](HISTORY.md#task-145)); и обработчик паузы: обе ветки апстримного `updateNetworkPause`.
 - `protocol/wireguard/peer_status_lx.go`: при `building` возвращает nil (во время сборки транспорт пишет `device` без мьютекса), иначе делегирует транспорту.
 - `adapter/peer_status_lx.go`: тип `PeerStatus` и интерфейс `PeerStatusReporter`.
 - `daemon/started_service_wireguard_lx.go` — обработчик и конверсия; `_stub.go` — `Unimplemented` без тега.
@@ -147,15 +159,15 @@ message PeerStatus {
 ## 7. Чем проверено
 
 - Юниты `transport/wireguard/peer_status_lx_test.go`: разбор дампа (base64-ключ, порядок по конфигу, нули у пира без хендшейка, ни `private_key`, ни `preshared_key` в результате); `applySession` (без снимка, после `Resume`, хендшейк до начала сессии → `0`, вычитание по ключу); `markSession*` (`Up` без `Down` сессию не начинает, `resetSession` всё забывает) ([114 §5](HISTORY.md#task-114), [145 §4](HISTORY.md#task-145)).
-- Живой юнит `TestPeerStatuses_serverLearnsEndpoint` (`with_gvisor`) на паре endpoint'ов через loopback: серверный пир без `address` выучивает адрес `127.0.0.1:*`, время хендшейка и rx; `Suspend` оставляет прошлую сессию, `Resume` даёт хендшейк `0` и `sessionRxBytes == 0`, после трафика новый хендшейк не раньше `Resume`; закрытый endpoint отдаёт nil. На линии 1.15 ещё `TestPeerStatuses_networkWakeStartsSession` (`peer_status_pause_lx_test.go`): та же пара через настоящий менеджер паузы — пока сеть на паузе, видна прошлая сессия, после пробуждения хендшейк `0` и `sessionRxBytes == 0`, после трафика хендшейк новый; без вызовов в `updateNetworkPause` красный.
-- `daemon/started_service_wireguard_lx_test.go`: состояние и пиры, пустой список у endpoint'а без устройства, коды `NotFound` / `InvalidArgument` / `FailedPrecondition`. libbox `command_types_wireguard_lx_test.go`: проброс тега, итератор, ошибка.
+- Живой юнит `TestPeerStatuses_serverLearnsEndpoint` (на линии 1.14 под `with_gvisor`) на паре endpoint'ов через loopback: серверный пир без `address` выучивает адрес `127.0.0.1:*`, время хендшейка и rx; `Suspend` оставляет прошлую сессию, `Resume` даёт хендшейк `0` и `sessionRxBytes == 0`, после трафика новый хендшейк не раньше `Resume`; закрытый endpoint отдаёт nil. На линии 1.15 ещё `TestPeerStatuses_networkWakeStartsSession` (`peer_status_pause_lx_test.go`): та же пара через настоящий менеджер паузы — пока сеть на паузе, видна прошлая сессия, после пробуждения хендшейк `0` и `sessionRxBytes == 0`, после трафика хендшейк новый; без вызовов в `updateNetworkPause` красный.
+- `daemon/started_service_wireguard_lx_test.go`: состояние и пиры, пустой список у endpoint'а без устройства, коды `NotFound` / `InvalidArgument` / `FailedPrecondition`. libbox `command_types_wireguard_lx_test.go`: проброс тега, список пиров, ошибка.
 - Пакеты `transport/wireguard`, `protocol/wireguard`, `daemon`, `experimental/libbox` идут в lx-ci.
 - Живой стенд на двух бинарях (сервер с пиром без `address`, клиент; AWG-конфиг владельца в rc.1, пара WG в rc.2): `api peers` до клиента, после трафика с обеих сторон и после остановки клиента — адрес остаётся, возраст хендшейка растёт ([114, отчёт](HISTORY.md#task-114-implementation-report)).
 
 ## 8. Зона конфликтов при синке
 
 - `daemon/started_service.proto` и `started_service.pb.go` — если апстрим добавит сообщения в конец proto или займёт номер 7 в `GroupItem`; при конфликте регенерировать (шум protogen в других `pb.go` и в gvisor откатывать).
-- `transport/wireguard/endpoint.go` — вызовы `// lx: SPEC 145` в `Suspend`/`Resume`/`Teardown` и в обработчике паузы (`applyPauseEvent` на линии 1.14, `updateNetworkPause` на 1.15); если апстрим перестроит подъём и остановку устройства, проверить, что каждый `Down` живого устройства и каждый следующий `Up` по-прежнему проходят через `markSessionDown`/`markSessionUp`.
+- `transport/wireguard/endpoint.go`, `endpoint_suspended_lx.go`, `endpoint_lazy_lx.go` — вызовы `// lx: SPEC 145` в `Suspend`/`Resume`/`Teardown` и в обработчике паузы (`updateNetworkPause`); если апстрим перестроит подъём и остановку устройства, проверить, что каждый `Down` живого устройства и каждый следующий `Up` по-прежнему проходят через `markSessionDown`/`markSessionUp`.
 
 ## 9. Открыто
 

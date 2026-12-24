@@ -4,10 +4,9 @@
 
 # Canonical lx build-tag set for the desktop/CLI binaries — single source of truth
 # (mirror changes in SPECS/TASKS/004). = upstream feature set (release/DEFAULT_BUILD_TAGS)
-# minus tags irrelevant to a VPN client — with_ccm/with_ocm (Claude Code / OpenAI Codex
-# proxy services), with_acme (server-side TLS cert issuance) — plus with_purego
-# (CGO-free cross-compile covers with_naive_outbound via cronet prebuilts) and our
-# downstream features.
+# without with_sstp, plus with_ccm/with_ocm (Claude Code / OpenAI Codex proxy services),
+# with_purego (CGO-free cross-compile covers with_naive_outbound via cronet prebuilts)
+# and our downstream features. On the 1.14 line with_ccm, with_ocm and with_acme are out.
 #
 # with_tailscale is IN for desktop AND router binaries (owner decision, 2026-09-04): the
 # tailscale endpoint + DNS transport + DERP service, pure Go, builds CGO_ENABLED=0 on every
@@ -133,8 +132,14 @@ lx-build: ## Build the drop-in `sing-box` binary with lx features.
 lx-version: ## Print the computed lx version string (e.g. 1.13.13-lx.1).
 	@echo "$(LX_VERSION)"
 
-lx-print-tags: ## Print the canonical LX_TAGS set (so CI/release don't duplicate it).
-	@echo "$(LX_TAGS)"
+# A release leg that cannot carry a tag names it here (space-separated) instead of
+# cutting it out of the printed string: a text cut depends on the tag's place in the list.
+LX_TAGS_DROP ?=
+lx-comma := ,
+lx-empty :=
+lx-space := $(lx-empty) $(lx-empty)
+lx-print-tags: ## Print the canonical LX_TAGS set minus LX_TAGS_DROP (so CI/release don't duplicate it).
+	@echo "$(subst $(lx-space),$(lx-comma),$(filter-out $(LX_TAGS_DROP),$(subst $(lx-comma), ,$(LX_TAGS))))"
 
 lx-check: lx-build ## Validate every sample config in lx-test/config with the freshly built binary.
 	@set -e; for config in lx-test/config/*.json; do \

@@ -18,7 +18,7 @@ import (
 
 // applyLXOptions resolves the root `lx` block (lx: SPEC 098): the block is
 // validated and the resolved values are registered in the box context for
-// the router, WG endpoints and masque outbounds, all of which are created
+// the router, WG endpoints and masque-client endpoints, all of which are created
 // after this call. options is left in canonical form.
 //
 // Then the pre-pass, in this order (lx: SPEC 165 ALGORITHM §7.1): the chain
@@ -53,6 +53,9 @@ func applyLXOptions(ctx context.Context, options *option.Options, logger log.Log
 	// written and may set a key of the profile; before everything that reads
 	// the nodes, so only upstream keys are seen from here on.
 	if err := expandMASQUEProfiles(options, changes); err != nil {
+		return ctx, err
+	}
+	if err := checkHandshakeDetours(options); err != nil { // lx: SPEC 204
 		return ctx, err
 	}
 	warnChainGroups(options, logger)
@@ -191,17 +194,17 @@ func expandLXDetour(options *option.Options, detour option.LXDetourResolved) {
 }
 
 // alignPathMTU is the `detour` side of SPEC 120 §3: one Info line per
-// changed field, one Warn line per warning, nothing at all in mode off. Each
+// changed field, one Warn line per warning; mode off changes nothing and only
+// warns of a Chrome-parroting hysteria2 whose packet does not fit. Each
 // changed field is also a config change (SPEC 165 М4).
 func alignPathMTU(options *option.Options, detour option.LXDetourResolved, changes map[string][]option.LXConfigChange, logger log.Logger) error {
 	policy, err := lxmtu.NewPolicy(detour.MTUAlign, detour.ExceptOutbounds)
 	if err != nil {
 		return E.Cause(err, "lx.detour.mtu_align")
 	}
-	if policy.Mode == lxmtu.ModeOff {
-		return nil
+	if policy.Mode != lxmtu.ModeOff {
+		copyAlignable(options)
 	}
-	copyAlignable(options)
 	decisions, err := lxmtu.NewResolver(options.Outbounds, options.Endpoints, policy).Align()
 	if err != nil {
 		return err
@@ -219,19 +222,26 @@ func alignPathMTU(options *option.Options, detour option.LXDetourResolved, chang
 }
 
 // mtuAlignChanges turns a changed decision into its config changes: the field
-// itself and, for QUIC, disable_path_mtu_discovery turned on.
+// itself and, for QUIC, disable_path_mtu_discovery and disable_chrome_parrot
+// turned on.
 func mtuAlignChanges(decision lxmtu.Decision, mode string) []option.LXConfigChange {
 	by := option.LXConfigChangeBy{
 		Type: option.LXChangeByMTUAlign, Mode: mode,
 		Below: decision.Below, Overhead: decision.Overhead, Reason: decision.String(),
 	}
-	change := option.LXConfigChange{Field: decision.Field, To: decision.Effective, By: by}
-	if decision.Explicit {
-		change.From = decision.Configured
+	var result []option.LXConfigChange
+	if decision.FieldChanged() {
+		change := option.LXConfigChange{Field: decision.Field, To: decision.Effective, By: by}
+		if decision.Explicit {
+			change.From = decision.Configured
+		}
+		result = append(result, change)
 	}
-	result := []option.LXConfigChange{change}
 	if decision.PMTUDDisabled {
 		result = append(result, option.LXConfigChange{Field: "disable_path_mtu_discovery", To: true, By: by})
+	}
+	if decision.ParrotDisabled {
+		result = append(result, option.LXConfigChange{Field: "disable_chrome_parrot", To: true, By: by})
 	}
 	return result
 }
@@ -244,9 +254,6 @@ func copyAlignable(options *option.Options) {
 	outbounds := append([]option.Outbound(nil), options.Outbounds...)
 	for i := range outbounds {
 		switch typed := outbounds[i].Options.(type) {
-		case *option.MASQUEOutboundOptions:
-			copied := *typed
-			outbounds[i].Options = &copied
 		case *option.Hysteria2OutboundOptions:
 			copied := *typed
 			outbounds[i].Options = &copied

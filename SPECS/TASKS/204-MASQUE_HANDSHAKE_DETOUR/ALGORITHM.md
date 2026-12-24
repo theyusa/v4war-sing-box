@@ -1,0 +1,340 @@
+# ALGORITHM: 204 — MASQUE_HANDSHAKE_DETOUR
+
+> 🌐 Русская версия: **[ALGORITHM.ru.md](ALGORITHM.ru.md)**.
+
+**Feature:** [MASQUE_WARP](../../FEATURES/009-MASQUE_WARP/FEATURE.md)
+
+Status: the rules of sections 3–7 are in the code of the branch `lx-1.15-handshake-detour` and were
+checked on the board against a live WARP on 2026-12-24 (section 8).
+
+## 1. Model
+
+- **M1.** The endpoint is a `masque-client` with `profile: cloudflare` and the key
+  `handshake_detour`. The key holds the tag of an outbound, a group or an endpoint of the same
+  config: the **helper**.
+- **M2.** The **main tunnel** is the tunnel of the endpoint over HTTP/3, the one that carries
+  the traffic. Its QUIC connection is the **main connection**.
+- **M3.** The **direct line** is the UDP socket the endpoint would dial without the key: its own
+  dialer with the wrappers it has today (the truncation of long datagrams, the read deadline,
+  `udp_fragment`, `bind_interface` and so on). `lx.sniff_guard` does not judge this socket: no
+  handshake happens on it. The TLS handshake of the carrier (M4) is another matter: O15.
+- **M4.** The **carrier** is a temporary second tunnel to the same server with the same
+  credentials, over HTTP/2. Its TCP connection is dialed through the helper. It carries only the
+  UDP datagrams of the main connection, as IPv4 packets from the tunnel's own IPv4 address to
+  the IPv4 address and port of the server.
+- **M5.** A main connection goes through three stages: `carried` (every datagram goes through
+  the carrier) → `moving` (sent from the direct line, read from both) → `direct` (the carrier is
+  closed; an ordinary connection of the endpoint).
+- **M6.** WARP ties the exit country to the address a connection was opened from and does not
+  review it when the connection moves to another address. The carrier is opened from the
+  helper's address, the main connection from the carrier's exit address. After the move
+  Cloudflare carries the traffic to the location where the connection was opened. This is a
+  fact about Cloudflare, measured in section 8, not a guarantee of the protocol.
+- **M7.** WARP measures the path to the client with large datagrams (1350 bytes and more) in the
+  first second of a connection. A connection moved before the first of them stays on small
+  packets until its end.
+
+## 2. Values
+
+| Value | | Source |
+|---|---|---|
+| Deadline of one opening | 15 s, as without the key | review: the window of a waiting request does not grow |
+| Tries of the carrier inside one opening when a server that is not WARP answers (O2) | 3 | stand: 4 of 10 from Frankfurt, a repeat passes |
+| First QUIC packet of the main connection | as without the key: `mtu` + 51 | stand: 1331 and 1351 pass the carrier; with 1252 a packet of the full `mtu` did not pass in 10 s |
+| Wait for the first large datagram before the move (O5) | up to 1 s | stand: it comes after 0.24–0.36 s, 0.7–0.8 s with a helper in the USA |
+| A large datagram, everywhere in this task | a UDP datagram from 1333 bytes, as in [197](../197-MASQUE_PATH_PROBE/ALGORITHM.md) | 197 |
+| The question that proves the move | a DNS query for `cloudflare.com`, type A, to `1.1.1.1` through the tunnel, at once and every 450 ms | stand; as in Aether |
+| Questions per opening | at most 12 | the time of the move at one per 450 ms |
+| Source port of the question | one of 20000–31999, random for each opening | the ports of the applications' connections begin at 32768 |
+| Time of the move | 5 s | proposed: fits the deadline of the opening |
+| Wait for a large datagram on the direct line (O9) | up to 1 s after the move is confirmed | stand: on an ordinary line it came 0.03–0.05 s after the confirmation, 10 of 10; with 20% of losses 6 openings of 30 did not get it |
+| Memory of a narrow line (O14) | 1 hour, or until the network changes | review: on a router the network does not change for months |
+| Full MSS (W2) | one large datagram from the direct line | stand: 42 of 42 on a line that passes everything, 0 of 276 on a narrow one |
+
+## 3. Config
+
+- **C1.** `handshake_detour` is a string, a key of the `masque-client` endpoint next to
+  `detour`. Absent or empty: nothing of this task applies.
+- **C2.** Load errors, each with its own text:
+  1. the endpoint has no `profile: cloudflare`. The same WARP keys written in full, without
+     `profile`, do not count (the owner, 2026-12-24);
+  2. the tag names no outbound, no group and no endpoint;
+  3. the tag is the endpoint itself, or the helper reaches the server through this endpoint:
+     by `detour`, by a chain, or as any member of a group;
+  4. `detour` is set on the same endpoint;
+  5. `version` is 1 or 2;
+  6. `server` is an IPv6 literal.
+- **C3.** With the key the endpoint behaves as with `disable_version_fallback: true`: it never
+  goes to HTTP/2 or HTTP/1.1. A failure of HTTP/3 is a failure of the opening.
+- **C4.** A `server` given as a domain is resolved by the endpoint itself, to IPv4 addresses
+  only. No IPv4 address: the opening fails. The carrier is dialed through the helper to that IP
+  address, not to the name, and the main connection uses the same address.
+- **C5.** The helper is taken by its tag at the moment of an opening; no start order is asked
+  of the core. The first opening begins when the core has started the outbounds of the config.
+  A helper that is not ready is F1.
+- **C6.** A group as the helper chooses its member at the dial, as for `detour`.
+- **C7.** A chain ([CHAIN](../../FEATURES/015-CHAIN/FEATURE.md)) does not rewrite an endpoint
+  that has `handshake_detour`: it gets no `detour` from the chain, and the list of changes of the
+  config names it as left out.
+
+## 4. One opening
+
+Every new main connection goes this way: the first one, one after a break, after a network
+change, after the endpoint woke from sleep, after a rotation of the connection.
+
+- **O1.** Open the carrier through the helper. The helper cannot be dialed, or the carrier is
+  not ready before the deadline → F1.
+- **O2.** The TLS of the carrier is answered by a server that is not WARP (its key is not the
+  one of the config): open the carrier again, at most 3 TLS handshakes in one opening, the repeat of
+  O15 among them, then F1.
+- **O3.** The tunnel of the carrier has no IPv4 address → F1.
+- **O4.** Start the main connection with every datagram going through the carrier (M4), with
+  the same first packet size as without the key, and send the tunnel request on it. Packets
+  larger than the first one do not go into the carrier: the search of quic-go for the packet
+  size of the path ends on the direct line, not on the path through the helper. No handshake
+  or no 2xx reply before the deadline → F2.
+- **O5.** After the 2xx reply wait until the first large datagram of the main connection comes
+  through the carrier, at most 1 s. It came: the connection is **wide**. It did not: **narrow**.
+  In an opening for a narrow line there is no wait (O13).
+- **O6.** Then the stage becomes `moving`: bind the direct line (M3), send from it, and send the
+  question of section 2 through the tunnel. Reading continues from both the carrier and the
+  direct line. From here on the large datagrams of the main connection that come through the
+  carrier are not given to QUIC, whatever the connection is: QUIC would acknowledge them from the
+  direct line, and the server would take their size for one that line carries (section 8).
+- **O7.** The move is confirmed when the answer to the question has come and the last datagram
+  read before it that could hold an answer (from 61 bytes) came through the direct line. When it
+  came through the carrier, the next question decides. The content of a datagram is encrypted, so
+  the answer itself is not tied to the socket it came through. Then: stage `direct`, close the
+  carrier. A narrow connection is reported as open at once, a wide one after O9.
+- **O8.** The direct line stays on one socket for the whole move: the question is repeated
+  every 450 ms, the local port does not change. A new local port is a new address for the
+  server, and it starts its check of the address from the largest packet again. No confirmation
+  within the time of the move → F3.
+- **O9.** The check of the direct line, for a wide connection only: wait until a large datagram has
+  come to the direct socket since it was bound, at most 1 s from the confirmation and not longer than
+  the opening may last. It is the same datagram as the second proof of W2.
+  - It came: report the tunnel as open.
+  - It did not: the direct line is narrow. Remember it (O14), close the main connection and start the
+    next opening at once, for a narrow line (O13).
+
+  Only an open tunnel carries traffic. In the status ([203](../203-MASQUE_STATUS/SPEC.md)) `state` is
+  `connecting` and `transport` is empty until then, through both openings.
+- **O10.** A network change or the endpoint going to sleep in the stages `carried` and `moving` or
+  during O9 ends the opening: the carrier and the main connection are closed, the next opening
+  starts from O1. A check that was cut says nothing about the line and is not remembered.
+- **O11.** A request waits for the tunnel as without the key, up to 15 s
+  ([110](../110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md), §15). A request whose wait ends during an
+  opening gets the usual refusal "not ready" with the cause.
+- **O12.** The way of the move: the socket under the main connection is replaced, and QUIC on
+  the side of the endpoint does not know about it. The migration of quic-go is not used: the
+  server forbids it (section 8).
+- **O13.** An **opening for a narrow line** is the one that begins while O14 holds. It differs in
+  three things: the large datagrams of the main connection that come through the carrier are not
+  given to QUIC from the stage `carried` on; there is no wait of O5, the connection is narrow; O9
+  does not run. The rest, F4 included, is the same.
+- **O14.** The endpoint remembers "the direct line is narrow" for 1 hour or until the network
+  changes, whichever comes first. Then the next opening tries a wide connection again. Sleep does not
+  end the memory. It is set by O9 alone: a connection that is narrow by O5 is not remembered. The
+  status does not show it.
+- **O15.** The TLS handshake of the carrier goes through `lx.sniff_guard`
+  ([060](../060-TLS_FRAGMENT_AUTO_ON_DETOUR/SPEC.md)), when the block covers the endpoint, as the one of
+  any node with TLS through this jump server does. A jump server that reads the server name of the
+  ClientHello and goes to that name leads the carrier past the address of WARP: another server answers,
+  or the connection breaks.
+  - The label is that of the path through the jump server, protocol TLS, the same for all nodes. It gives
+    the ClientHello of the first try its form; the keys of the block and the split the node has chosen
+    itself (`fragment`, `record_fragment`) act by the rules of 060.
+  - Another server, an end of the connection, a break of the handshake: the next try goes at once. All the
+    tries of an opening are the 3 of O2, and two of them are cut: whole, cut, cut on a clean path; cut, cut,
+    whole on a suspect one. A cut ClientHello does not pass every time (section 8), and a server that is
+    not WARP answers by chance too.
+  - So one failure of a cut ClientHello is no evidence: it does not move the label and leaves no pending
+    pair. The path becomes suspect when a cut one passes after a whole one has failed, and clean only when
+    a whole one passes after two cut ones in a row have failed. This order is for the carrier alone;
+    other nodes keep the single repeat of 060.
+  - Not an outcome of the path: a registration WARP has refused (110, G13) and an opening cut by O10.
+  - An opening that ran out of time on a whole ClientHello is a failure: the next one begins with a cut one.
+    A jump server may swallow the ClientHello and say nothing, and without this rule every opening would
+    end the same way. On a cut one it leaves nothing.
+  - The direct line and the main connection inside the carrier are not touched: no decoy datagram.
+
+## 5. Failures
+
+- **F1.** Helper or carrier. The opening fails with `handshake detour <tag>: <cause>`.
+- **F2.** Main connection through the carrier. The opening fails with
+  `handshake through <tag>: <cause>`.
+- **F3.** Move. The main connection is closed, the opening fails with
+  `move to the direct line: no answer; UDP to the server may be blocked`, or with
+  `move to the direct line: <cause>` when the socket could not be bound or the connection broke,
+  during O9 too.
+- **F4.** In every failure the carrier and the main connection are closed, and **the endpoint
+  never opens the tunnel without the helper**: not over HTTP/3 from the direct line, not over
+  HTTP/2. No datagram of the main connection leaves the direct line before O6.
+- **F5.** After a failure the endpoint retries by its usual rule: 1 s, doubling, at most 1 min,
+  from the start of section 4. A network change and a wake start at once, as today. A narrow line
+  found by O9 is not a failure: the next opening starts at once and has 15 s of its own.
+- **F6.** A main connection that reached `direct` and broke later is an ordinary break: F5.
+- **F7.** F1–F3 are failed attempts in the terms of 203: `down` between attempts, the text in
+  `lastError`. An opening ended by O9 leaves nothing there, `state` stays `connecting`.
+
+## 6. The size of TCP segments over IPv6
+
+The rule of [197](../197-MASQUE_PATH_PROBE/ALGORITHM.md) decides by two large datagrams read
+from the socket. After a move there are not two: on a line that passes everything exactly one
+datagram of 1452 bytes comes to the direct line (12 of 12; one opening of 10 in the last series had one
+more, of 1403), on a narrow line none did (0 of 276 sent). So for a connection opened with the key the sign is set another way:
+
+- **W1.** A connection starts with the small MSS (1087).
+- **W2.** It gets the full MSS when both hold: it is **wide** by O5 (WARP chose large packets),
+  and one large datagram has been read from the direct socket after it was bound in O6 (the direct
+  line carries them). What came through the carrier does not count. By O9 a wide connection
+  carries traffic only after that datagram, so its first TCP connection has the full MSS already. The
+  journal line about it is the one of 197, at most once per connection.
+- **W3.** A **narrow** connection, by O5 or by O13, keeps the small MSS until its end, whatever comes
+  to the direct line.
+- **W4.** The counting of 197 (two datagrams) does not run on a connection opened with the key.
+
+## 7. What stays as it is
+
+- **S1.** Once reported as open the main connection is the endpoint's ordinary HTTP/3 connection: the MTU
+  limit ([196](../196-MASQUE_H3_MTU_LIMIT/SPEC.md)), sleep (110).
+- **S2.** The helper counts as referenced by the endpoint: an `on_demand` helper is not put to
+  sleep, and a group that is only a helper is not held back, while the endpoint exists.
+- **S3.** The carrier is not an endpoint: it has no tag, no routes, no place in groups, in the
+  status or in the connection test, and carries nothing but M4. It has an HTTP client of its
+  own and touches no state of the endpoint: the memory of an HTTP/3 failure and the version
+  marks ([199](../199-MASQUE_RESTART_VERSION_MARKS/SPEC.md)), the counters and fields of the
+  status (203), the carrier record of `lx.sniff_guard`. The label of the path through the jump server is
+  shared on purpose (O15).
+- **S4.** A connection that sleeps and wakes pays a whole opening again; the helper has to be
+  reachable every time, not once.
+- **S5.** A rotation of the connection works as without the key: the endpoint has one tunnel,
+  and the next one opens after the old one ended, by section 4. The traffic waits for the time
+  of an opening.
+- **S6.** A delay measurement does not wait for the opening (110, G6) and a group repeats it
+  after 5, 15 and 30 s ([019](../019-URLTEST/ALGORITHM.md)): nothing changes. `lx.fast_fail`
+  ([187](../187-FAST_FAIL/ALGORITHM.md)) reads the addresses of the endpoint and never dials:
+  it does not apply to the dial through the helper.
+
+## 8. Measurements
+
+The board, a home line in Israel, a live WARP, server `162.159.198.2:443`, 2026-12-24. Throwaway
+builds, more than 100 openings; the build with the rules as they are now is at the end of the section. The full record is in [HISTORY](HISTORY.md).
+
+| Helper | Country and Cloudflare location through the tunnel | 10 MB over IPv4 |
+|---|---|---|
+| no key | IL, MRS | 1.5–1.8 s |
+| Milan | IT, MXP | 1.7–1.9 s |
+| Amsterdam | NL, AMS | 1.7–2.0 s |
+| Paris, Frankfurt, London, Helsinki | FR, DE, GB, FI | — |
+| Dallas | US, DFW | 3.7–4.3 s |
+
+- The country held for 30 minutes, 7 checks of 7, for two tunnels side by side (Italy and the
+  USA). The connection to the helper closed on the 7th minute; the tunnels lived on.
+- The line of the board reaches WARP in Marseille. The move passed with helpers of nine other
+  locations; no opening failed because the helper was elsewhere.
+- Time of an opening, 20 in a row, median / worst: Milan 0.72 / 0.80 s, Amsterdam 0.83 / 0.99 s;
+  Dallas about 1.9 s. The wait of O5 adds 0.23–0.43 s (Dallas 0.7–1.0 s).
+- The migration of quic-go: `server disabled connection migration`, 4 of 4.
+- Without the wait of O5 and with the full MSS, TCP over IPv6: 0 of 6 until the end of the
+  connection; with a wait from 0.6 s 18 of 18. Once in 6 the large datagram did not come in 2 s.
+- The helper refuses connections: no UDP flow left the direct line in 4 attempts.
+- UDP blocked on the direct line: `no answer` after all attempts.
+- A direct line that passes no datagram above 1312 bytes down, the throwaway build, which bound
+  a new local port every 1.6 s and let the size probes of both sides through the carrier:
+
+  | Series | Openings | Move confirmed at once | Silent after the move | IPv4 1 MB | IPv6 1 MB, small MSS |
+  |---|---|---|---|---|---|
+  | no key | 30 | — | 0 | 30 | 30 |
+  | key, move at once | 20 | 17, the other 3 reopened after 11 s | 0 | 20 | 20 |
+  | key, wait of O5 | 20 + 30 | 49, 1 reopened after 15 s | 2 | 48 | 49 |
+  | key, wait of O5, full MSS forced | 6 | 6 | 4 over IPv4 | 3 | 0 |
+
+  Without the key the server tries sizes from 1350 down to 1313, sees the losses and stays at
+  1312. With the key it tried 1452 after the move and in one opening of 30 went on sending 1320.
+  In the opening that was not confirmed the first socket got small packets and six new ones got
+  nothing. The large datagram of O5 came in all 50 openings with the wait: it is measured
+  through the carrier, not through the direct line.
+- On a line that passes everything one datagram of 1452 bytes comes to the direct line after the
+  move, 12 of 12; on the narrow line none of 276 sent came.
+- TCP to `162.159.198.1:443` is answered by a server that is not WARP, 3 of 3: the carrier does
+  not open there.
+- **The builds before O9, O13 and O14**, one socket for the whole move, a helper in Milan, `mtu` 1300. They
+  did not check the direct line and gave QUIC the large datagrams of the carrier after the move too. The variants went in
+  turns. The narrow line passes nothing above 1312 bytes down:
+
+  | Series | Openings | Move confirmed at once | Silent after the move | IPv4 1 MB | IPv6 1 MB | Opening, median / worst |
+  |---|---|---|---|---|---|---|
+  | narrow line, no key | 30 | — | 0 | 30 | 29 | 0.25 / 0.34 s |
+  | narrow line, key | 30 | 30 | 2: one wholly, one over IPv4 | 28 | 29 | 0.96 / 1.10 s |
+  | narrow line, key, no wait of O5 | 30 | 30 | 1, over IPv4 | 29 | 30 | 1.15 / 1.66 s |
+  | narrow line, key, no large datagrams of the carrier for QUIC | 30 | 30 | 2, both wholly | 28 | 28 | 2.15 / 3.07 s |
+  | ordinary line, no key | 10 | — | 0 | 8 | 9 | 0.28 / 0.31 s |
+  | ordinary line, key | 10 | 10 | 0 | 10 | 10 | 0.95 / 1.04 s |
+
+  The move on one socket was confirmed at once in 90 of 90 openings on the narrow line and in 10 of 10
+  on the ordinary one, where the full MSS came in 10 of 10. The three downloads without the key that did
+  not pass on the ordinary line lost nothing at the relay; the cause is not known.
+- **Silence over IPv4 alone.** The server sends packets of 1316–1329 bytes over the direct line, and the
+  line loses them. It takes that size from a large datagram that came through the carrier and was
+  acknowledged from the direct line. The build that kept such datagrams from QUIC had no such case in 30;
+  a build that went on reading the carrier for 20 s after the move had large IPv4 packets in 14 openings
+  of 60. O6, O9 and O13 answer this.
+- **Whole silence.** In 5 openings of 180 with the key on the narrow line these builds got nothing from
+  the server after a confirmed move, not even small packets. The core notices such a connection after
+  about 30 s (`timeout: no recent network activity`) and opens the tunnel again.
+- **The build with the rules as they are now**, the same helper, server and `mtu`, every opening in a new
+  process of the core, so the narrow mode is never remembered from the one before:
+
+  | Series | Openings | Went to the narrow mode | Silent after the move | 1 MB downloads, IPv4 + IPv6 | Full MSS | Until the tunnel is open, median / worst |
+  |---|---|---|---|---|---|---|
+  | narrow line, no key | 30 | — | 0 | 30 + 29 of 30 + 30 | 0 | 0.28 / 0.64 s |
+  | narrow line, key | 60 | 60 | 0 | 60 + 60 of 60 + 60 | 0 | 3.12 / 9.61 s |
+  | narrow line, key, PATH_RESPONSE padded to 1200 bytes | 150 | 150 | 0 | 150 + 150 of 150 + 150 | 0 | 3.94 / 10.76 s |
+  | ordinary line, no key | 10 | — | 0 | 10 + 9 of 10 + 10 | 10 | 0.26 / 0.28 s |
+  | ordinary line, key | 20 | 0 | 0 | 20 + 20 of 20 + 20 | 20 | 1.00 / 1.13 s |
+  | 20% of losses both ways, no key | 10 | — | 0 | 9 + 10 of 10 + 10 | 9 | 0.75 / 3.23 s |
+  | 20% of losses both ways, key | 30 | 6 | 3 | 27 + 26 of 30 + 30 | 23 | 1.41 / 3.13 s |
+
+  - Silence, whole or over IPv4 alone, on the narrow line: 0 of 210 with the key, against 5 whole of 180
+    and the cases over IPv4 before these rules.
+  - The padding of PATH_RESPONSE, which RFC 9000 §8.2.2 asks for and quic-go leaves out on the active path,
+    makes no difference: 0 of 150 with it, 0 of 60 without. It is not in the branch.
+  - The move in the narrow mode was not confirmed at the first try in 3 openings of 210: F3 after 5 s, then
+    F5, and the third opening brought the tunnel up, 9.6–10.8 s after the start.
+  - With 20% of losses 6 openings of 30 took an ordinary line for a narrow one. The server sends the only
+    large datagram once, so it is lost as often as any other on that line.
+  - "Silent" with 20% of losses means that no request in 13 s got its answer within 2 s; the datagrams of
+    the server went on coming. Requests failed in nearly every opening there, without the key too, and 10
+    openings without it are too few to compare.
+- **A cut ClientHello through jump servers**, 2026-12-24, `record_fragment` on the node, server
+  `162.159.198.2`. A VLESS server that goes by the server name: whole 0 openings of 5, cut 5 of 5; with
+  `162.159.199.2` 0 of 5 and 4 of 5. With `lx.sniff_guard` and one repeat, before the order of O15 was as it
+  is now: 4 of 5, one of them at the third try; from a clean label 1 of 3. Through Frankfurt, which does not
+  go by the name, another server answered the first cut ClientHello in 3 openings of 5, the cause is not
+  known; without a jump server a cut one passed 20 of 20.
+
+## 9. Scenarios
+
+| № | Situation | Result |
+|---|---|---|
+| 1 | Helper abroad | tunnel open, traffic direct, exit country of the helper |
+| 2 | Helper down | F1, no tunnel, nothing leaves the direct line; retries by F5 |
+| 3 | Helper up, UDP to the server blocked on the direct line | F3, no tunnel |
+| 4 | The helper lands on a server that is not WARP | the carrier is opened again, up to 3 tries (O2) |
+| 4a | The jump server goes by the server name of the ClientHello, `lx.sniff_guard` is on | the second or the third try, with a cut ClientHello, reaches WARP; the next openings begin with a cut one (O15) |
+| 5 | The endpoint slept and woke | a whole opening through the helper again |
+| 6 | Wi-Fi gave way to a mobile network | the same |
+| 7 | The helper died after the move | nothing changes until the next opening; then 2 |
+| 8 | The key without `profile: cloudflare`, with `detour`, or with `version: 2` | load error |
+| 9 | The endpoint is in a urltest group, the helper is down | the endpoint fails its checks, the group uses the other nodes (S6) |
+| 10 | The network changes while the connection is `carried` or `moving` | the opening ends, a new one starts from the helper (O10) |
+| 11 | The core has just started | the first opening begins after the outbounds started (C5) |
+| 12 | A chain covers every node of the config | the endpoint with the key is left out and named in the list of changes (C7) |
+| 13 | The large datagram did not come through the carrier in 1 s | the move goes on, the tunnel is open without O9, TCP over IPv6 uses small segments until the end of the connection (W3); nothing is remembered |
+| 14 | The direct line passes no large datagrams | the first opening after a network change costs two openings (O9), about 3 s, the next ones one (O13), the first after an hour two again (O14); TCP over IPv6 uses small segments |
+| 15 | The only large datagram after the move was lost on an ordinary line | the line is taken for a narrow one: one more opening and an hour without large packets. An accepted price: 6 openings of 30 with 20% of losses |
+| 16 | The helper accepts the connection and says nothing | F1 at the deadline of the opening |
+| 17 | The helper died between the two openings of a narrow line | F1, no tunnel, nothing leaves the direct line (F4); the memory stays |
+| 18 | The move in the narrow mode is not confirmed | F3 after 5 s, then F5; the tunnel is up in about 10 s (3 openings of 210) |
+| 19 | The server stops answering after a confirmed move | an ordinary break (F6): the core notices after about 30 s and opens the tunnel again |

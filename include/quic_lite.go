@@ -8,7 +8,6 @@ import (
 	"github.com/sagernet/sing-box/dns/transport/quic"
 	"github.com/sagernet/sing-box/protocol/hysteria"
 	"github.com/sagernet/sing-box/protocol/hysteria2"
-	"github.com/sagernet/sing-box/protocol/masque"
 	"github.com/sagernet/sing-box/protocol/tuic"
 )
 
@@ -16,7 +15,6 @@ func registerLiteQUICOutbounds(registry *outbound.Registry) {
 	hysteria.RegisterOutbound(registry)
 	tuic.RegisterOutbound(registry)
 	hysteria2.RegisterOutbound(registry)
-	masque.RegisterOutbound(registry)
 }
 
 func registerLiteQUICTransports(registry *dns.TransportRegistry) {

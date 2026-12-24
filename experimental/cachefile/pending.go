@@ -56,6 +56,12 @@ func (c *CacheFile) loopFlush(ctx context.Context) {
 func (c *CacheFile) Flush() {
 	c.flushAccess.Lock()
 	defer c.flushAccess.Unlock()
+	if c.dropPendingIfReleased() { // lx: SPEC 147
+		return
+	}
+	if c.dropPendingWithoutDatabase() { // lx: SPEC 201
+		return
+	}
 	c.pendingAccess.Lock()
 	if c.pending.count == 0 {
 		c.pendingAccess.Unlock()

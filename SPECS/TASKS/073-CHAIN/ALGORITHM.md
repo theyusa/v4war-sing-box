@@ -7,6 +7,18 @@
 The source of truth for the task. The code is written by the rules below, every rule has a test
 with its number in the name. A finding of a stand or a review first edits this document.
 
+## Contents
+
+- [1. Model](#1-model)
+- [2. Axioms](#2-axioms)
+- [3. Definitions](#3-definitions)
+- [4. Rules](#4-rules)
+- [5. Invariants](#5-invariants)
+- [6. Scenarios](#6-scenarios)
+- [7. What to check in the code](#7-what-to-check-in-the-code)
+- [8. The owner's decisions](#8-the-owners-decisions)
+- [9. Constants](#9-constants)
+
 ## 1. Model
 
 The core sees:
@@ -118,7 +130,7 @@ before the `sniff_guard` assembly.
   as now; removing the node substitution does not touch this mark. A hop is never a carrier:
   the mark skips `chain-hop`, a hop with a node on the position marks this node.
 - **Х8. How a hop performs Х3 for a group.** A group's choice is made on every connection
-  (round_robin, sticky, a failover retry), so checking the choice in the hop before the dial
+  (`balancer`, sticky, a failover retry), so checking the choice in the hop before the dial
   is wrong. The hop of position `i ≥ 1` puts "`direct` = hop `i−1`" into the dial context, the
   choice points in groups where the carrier mark stands today replace the chosen `direct`
   with this hop. Hop 0 erases the mark, a higher hop overwrites it with its own. There are no other substitutions:
@@ -146,11 +158,11 @@ relay and the network from the relay to the server, and they have no price that 
 
 - **С1.** A node without `detour` or from `except_outbounds` — filters do not apply.
 - **С2.** The decision is made at every handshake. A connection from `detour` is a real
-  core socket (the check is the same as in SPEC 150/151/153, including a group with `direct`
+  core socket (the check is the same as in [SPEC 150](../150-QUIC_DETOUR_OVERSIZE_DATAGRAM/SPEC.md)/[151](../060-TLS_FRAGMENT_AUTO_ON_DETOUR/HISTORY.md#quic-приманка-lxquic_sniff_decoy-до-2026-11-13--отдельная-задача-151)/[153](../153-AWG_MASQUERADE_OVER_DETOUR/SPEC.md), including a group with `direct`
   chosen) — the node's mechanisms work as in the config. A stream inside a tunnel — the enabled
   filters act:
-  - `tls.fragment` — the split from the node's config is not done (`fragment`,
-    `fragment_fallback_delay`); `record_fragment` is not touched;
+  - `tls.fragment` — the split into TCP segments from the node's config is not done (`fragment: "segment"`
+    or `"disorder"`, `fragment_fallback_delay`); `fragment: "record"` is not touched;
   - `tls.spoof` — neither a wrapper nor a raw packet;
   - `tls.kernel` — kTLS is not enabled, TLS stays in user space;
   - `tls.engine` — `apple` is replaced by `go` for this handshake; the fingerprint changes
@@ -159,7 +171,7 @@ relay and the network from the relay to the server, and they have no price that 
   handshake (suspects a sniffing relay on the path), its shape is applied. A filter
   removes only the split that came from the node's config and does not cancel the protection that
   the guard added. A split removed by a filter at this handshake is, for the guard, not the node's
-  choice: if the node did not set `record_fragment` explicitly, the guard may shape the ClientHello
+  choice: if the node did not choose the record split explicitly (`fragment: "record"` or `record_fragment`), the guard may shape the ClientHello
   itself. Otherwise the removal would leave the ClientHello bare on a sniffing relay.
 - **С4.** The node's options do not change, filters do not get into `changes`. What was removed is visible in the
   connection's observability and in one line in the log: the node, the filter, the reason.
@@ -198,7 +210,7 @@ With `detour` set, upstream builds the hop's dialer and does not build the node'
 
 ### 4.5 `lx.detour.mtu_align`
 
-- **М1.** The alignment rule is as in SPEC 120/144, unchanged.
+- **М1.** The alignment rule is as in [SPEC 120](../120-MTU_ALIGN/SPEC.md)/[144](../120-MTU_ALIGN/HISTORY.md#task-144), unchanged.
 - **М2.** The hop for alignment is a path with the capacity
   `min(capacity of position i, capacity of hop i−1)`: a position may be switched off or choose
   `direct` (Х3, Х4), and a node above a hop must work in any of these states.
@@ -305,9 +317,11 @@ an error with the names `X`, `Y`, `N`.
 **Т12. A switched-off entry.** `[A, B]`, position 0 is switched off. The node `B` → hop 0 → Х5 →
 the core's direct dialer. The filter sees a real core socket and leaves the split (С2).
 
-**Т13. The connection carrier.** `c-proton = [o-direct, o-proton]`, the group chose
-`NL-FREE#114`. In the connection's observability the path is: `c-proton → o-proton → NL-FREE#114 →
-c-proton#0 → o-direct` (Х7). The same path that was shown with copies.
+**Т13. The connection carrier and path.** `c-proton = [o-direct, o-proton]`, the group chose
+`NL-FREE#114`. A connection routed to the chain shows the nodes of the positions, without groups and
+hops: `c-proton → NL-FREE#114 → o-direct`. A connection routed to the group `o-proton` shows the way
+of its node, hops included: `o-proton → NL-FREE#114 → c-proton#0 → o-direct`. The carrier is a node in
+both cases, never a hop (Х7).
 
 **Т14. rewrite and alignment.** A chain has `rewrite: {wireguard: {mtu: 1200}}`, below it
 a WG tunnel. The node gets two `changes` entries for the `mtu` field: `1420 → 1200` from
@@ -355,11 +369,11 @@ erases it. Review 2026-11-26.
 3. The registration of `chain-hop` in the registry and its prohibition in the user config (К3) do not
    conflict: hops are added after the input config is parsed.
 4. The start order: node → the hop below → position; the WG endpoint resolves `detour` at start
-   (SPEC 029) and sees the started hop.
+   ([SPEC 029](../029-ENDPOINT_DETOUR_START_ORDER/SPEC.md)) and sees the started hop.
 5. Five node substitution points in groups: the substitution goes away, the carrier mark (Х7) stays.
 6. The router: a separate walk of chain links for a network change and reachability goes away;
    intercepted WG nodes are ordinary endpoints in the common walk.
-7. The switched-off positions store (SPEC 075) works with hops without links.
+7. The switched-off positions store ([SPEC 075](../073-CHAIN/HISTORY.md#task-075)) works with hops without links.
 8. The ClientHello split (С2) is built into the same path by which `sniff_guard` shapes the
    handshake: the decision travels with the connection, no insertions into the upstream TLS layer.
    The check "a real core socket" is available at this point for stream connections.
@@ -384,7 +398,7 @@ erases it. Review 2026-11-26.
     it is a separate bug, not this task. The С2 check must bypass these counters.
 16. The links that do not change (SPEC §2.4): the node's network options under `detour` are not
     applied by upstream; QUIC over a tunnel is closed by MTU alignment and datagram
-    truncation (tasks 120/144/150); `sniff_guard` decides by the path. The rewrite tests
+    truncation ([tasks 120](../120-MTU_ALIGN/SPEC.md)/[144](../120-MTU_ALIGN/HISTORY.md#task-144)/[150](../150-QUIC_DETOUR_OVERSIZE_DATAGRAM/SPEC.md)); `sniff_guard` decides by the path. The rewrite tests
     check that hops get into both graphs — of alignment and of the guard's carriers.
 
 ## 8. The owner's decisions

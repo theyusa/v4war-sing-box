@@ -83,6 +83,7 @@ func TestMASQUEClientProfileEqualsUpstreamKeys(t *testing.T) {
 	certificate, clientKey := expanded.TLS.ClientCertificate, expanded.TLS.ClientKey
 	expanded.TLS.ClientCertificate = badoption.Listable[string]{"CERTIFICATE"}
 	expanded.TLS.ClientKey = badoption.Listable[string]{"KEY"}
+	expanded.WARP = false // not a key of the node
 	require.Equal(t, decodeMASQUEClient(t, `{
 		"server": "162.159.198.2", "server_port": 443,
 		"tls": {
@@ -117,7 +118,7 @@ func specSamples(t *testing.T, path string) (short map[string]any, full map[stri
 	t.Helper()
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
-	_, section, found := strings.Cut(string(content), "\n## 13. ")
+	_, section, found := strings.Cut(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n## 13. ")
 	require.True(t, found, "%s: no §13", path)
 	section, _, _ = strings.Cut(section, "\n## ")
 	var samples []map[string]any
@@ -166,22 +167,49 @@ func TestMASQUEClientProfileEqualsSPECSamples(t *testing.T) {
 			expanded, _ := expandMASQUEClient(t, encode(short))
 			expanded.TLS.ClientCertificate = badoption.Listable[string]{"CERTIFICATE"}
 			expanded.TLS.ClientKey = badoption.Listable[string]{"KEY"}
+			expanded.MTUByProfile, expanded.WARP = false, false // not keys of the node
 			require.Equal(t, decodeMASQUEClient(t, encode(full)), expanded, path)
 		})
 	}
 }
 
-// The profile leaves the HTTP version and the MTU to upstream; of the options
-// of the HTTP version it sets the keepalive alone.
+// The profile leaves the HTTP version to upstream; of the options of the HTTP
+// version it sets the keepalive alone.
 func TestMASQUEClientProfileLeavesUpstreamDefaults(t *testing.T) {
-	expanded, changes := expandMASQUEClient(t, strings.Replace(newWARPKeys(t).node(""), `, "mtu": 1280`, "", 1))
+	expanded, changes := expandMASQUEClient(t, newWARPKeys(t).node(""))
 	require.Zero(t, expanded.Version)
 	require.False(t, expanded.DisableVersionFallback)
-	require.Zero(t, expanded.MTU)
 	require.Zero(t, expanded.HTTP2Options)
 	require.Equal(t, option.QUICOptions{HTTP2Options: option.HTTP2Options{KeepAlivePeriod: badoption.Duration(30 * time.Second)}}, expanded.HTTP3Options)
 	for _, change := range changes {
-		require.NotContains(t, []string{"version", "mtu"}, change.Field)
+		require.NotEqual(t, "version", change.Field)
+	}
+}
+
+// SPEC 196: the profile fills in mtu 1300 over HTTP/3 and HTTP/2; any written
+// value stays, 1280 included.
+func TestMASQUEClientProfileMTU(t *testing.T) {
+	keys := newWARPKeys(t)
+	for _, version := range []string{"", `, "version": 3`, `, "version": 2`} {
+		for written, want := range map[string]uint32{"": 1300, `, "mtu": 1280`: 1280, `, "mtu": 1300`: 1300, `, "mtu": 1440`: 1440} {
+			t.Run(written+version, func(t *testing.T) {
+				expanded, changes := expandMASQUEClient(t, strings.Replace(keys.node(version), `, "mtu": 1280`, written, 1))
+				require.Equal(t, want, expanded.MTU)
+				require.Equal(t, written == "", expanded.MTUByProfile)
+				var recorded []any
+				for _, change := range changes {
+					if change.Field == "mtu" {
+						require.Nil(t, change.From)
+						recorded = append(recorded, change.To)
+					}
+				}
+				if written == "" {
+					require.Equal(t, []any{uint32(1300)}, recorded)
+				} else {
+					require.Empty(t, recorded)
+				}
+			})
+		}
 	}
 }
 
@@ -266,11 +294,16 @@ func TestMASQUEClientProfileRejects(t *testing.T) {
 		content string
 		message string
 	}{
-		{"unknown profile", strings.Replace(keys.node(""), `"cloudflare"`, `"standard"`, 1), "unknown profile: standard"},
+		{"unknown profile", strings.Replace(keys.node(""), `"cloudflare"`, `"unsupported"`, 1), "unknown profile: unsupported"},
 		{"no private_key", drop("private_key"), "requires private_key"},
 		{"no public_key", drop("public_key"), "requires public_key"},
 		{"no address", drop("address"), "requires address"},
 		{"version 1", keys.node(`, "version": 1`), "masque profile cloudflare has no HTTP/1.1 tunnel: use version 3 or 2"},
+		{"handshake_detour without profile", `{"server": "162.159.198.2", "handshake_detour": "de"}`, "handshake_detour requires profile: cloudflare"},
+		{"handshake_detour with detour", keys.node(`, "handshake_detour": "de", "detour": "nl"`), "handshake_detour conflicts with detour"},
+		{"handshake_detour with version 1", keys.node(`, "handshake_detour": "de", "version": 1`), "handshake_detour requires HTTP/3: remove version 1"},
+		{"handshake_detour with version 2", keys.node(`, "handshake_detour": "de", "version": 2`), "handshake_detour requires HTTP/3: remove version 2"},
+		{"handshake_detour with an IPv6 server", keys.node(`, "handshake_detour": "de", "server": "2606:4700:103::2"`), "handshake_detour requires an IPv4 server: 2606:4700:103::2"},
 		{"private_key without profile", `{"server": "a.example", "private_key": "` + keys.privateKey + `"}`, "require profile"},
 		{"public_key without profile", `{"server": "a.example", "public_key": "` + keys.publicKey + `"}`, "require profile"},
 		{"client_certificate", keys.node(`, "tls": {"client_certificate": ["x"]}`), "private_key conflicts"},
@@ -323,11 +356,26 @@ func TestMASQUEClientProfileKeepsCallerOptions(t *testing.T) {
 	expanded, _, err := options.ExpandLXProfile()
 	require.NoError(t, err)
 	require.Equal(t, decodeMASQUEClient(t, content), options)
-	require.Zero(t, expanded.MASQUEClientLXOptions)
+	require.Equal(t, option.MASQUEClientLXOptions{WARP: true}, expanded.MASQUEClientLXOptions)
 	again, changes, err := expanded.ExpandLXProfile()
 	require.NoError(t, err)
 	require.Nil(t, again, "expanded options are upstream options")
 	require.Empty(t, changes)
+}
+
+// SPEC 204: handshake_detour is a key of the node, not of the profile: it stays
+// in the expanded options, and the same keys written in full do not load.
+func TestMASQUEClientHandshakeDetour(t *testing.T) {
+	keys := newWARPKeys(t)
+	for _, extra := range []string{``, `, "version": 3`, `, "server": "engage.example"`} {
+		expanded, changes := expandMASQUEClient(t, keys.node(`, "handshake_detour": "de"`+extra))
+		require.Equal(t, option.MASQUEClientLXOptions{MTUByProfile: expanded.MTUByProfile, HandshakeDetour: "de", WARP: true}, expanded.MASQUEClientLXOptions)
+		for _, change := range changes {
+			require.NotEqual(t, "handshake_detour", change.Field)
+		}
+		_, _, err := expanded.ExpandLXProfile()
+		require.EqualError(t, err, "handshake_detour requires profile: cloudflare")
+	}
 }
 
 // The changes name every key the profile replaced and filled in, and carry

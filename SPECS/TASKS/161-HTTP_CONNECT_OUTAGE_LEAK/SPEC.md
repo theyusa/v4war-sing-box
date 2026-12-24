@@ -7,18 +7,28 @@
 | Field | Value |
 |------|----------|
 | Type | B (bug) — unbounded wait for the proxy node's handshake (HTTP CONNECT, SOCKS, httpupgrade, ShadowTLS v3) when the server accepted TCP and went silent |
-| Status | I (implemented) — HTTP CONNECT and SOCKS are bounded by our code: the seams removed by sync [166](../051-UPSTREAM_MERGES/HISTORY.md#sync-166) were returned by sync [171](../051-UPSTREAM_MERGES/HISTORY.md#sync-171) (2026-12-01): upstream v1.14.7 removed its own SOCKS and HTTP handshake timeouts. Tests on loopback servers are green, including under `-race`; lx-ci runs them. httpupgrade and ShadowTLS v3 are bounded by upstream (`27c872d81`, `c7f675a68`), we have no seams there, the httpupgrade test is a guard test of the upstream limit. The chronology is in [HISTORY.md](HISTORY.md) |
+| Status | I (implemented) — released in `v1.14.4-lx.36`; HTTP CONNECT and SOCKS are bounded by our code: the seams removed by sync [166](../051-UPSTREAM_MERGES/HISTORY.md#sync-166) were returned by sync [171](../051-UPSTREAM_MERGES/HISTORY.md#sync-171) (2026-12-01): upstream v1.14.7 removed its own SOCKS and HTTP handshake timeouts. Tests on loopback servers are green, including under `-race`; lx-ci runs them. httpupgrade and ShadowTLS v3 are bounded by upstream (`27c872d81`, `c7f675a68`), we have no seams there, the httpupgrade test is a guard test of the upstream limit. The chronology is in [HISTORY.md](HISTORY.md) |
 | Branch | `lx` |
 | History | [HISTORY.md](HISTORY.md) |
 | Source | [issue #74](https://github.com/Leadaxe/sing-box-lx/issues/74), [PR #73](https://github.com/Leadaxe/sing-box-lx/pull/73). Reproduction on the official `v1.14.4-lx.33`. The other handshakes — the stand of [SPEC 138](../019-URLTEST/HISTORY.md#task-138) on the NanoPi: a node's socks server under `kill -STOP` held a connection open without a limit |
 
+## Contents
+
+- [Problem and the limits of the proof](#problem-and-the-limits-of-the-proof)
+- [Contract](#contract)
+- [Implementation](#implementation)
+- [Acceptance](#acceptance)
+- [Handshakes of other proxy nodes](#handshakes-of-other-proxy-nodes)
+- [Basis for acceptance](#basis-for-acceptance)
+- [Removal condition](#removal-condition)
+
 ## Problem and the limits of the proof
 
-An HTTP proxy accepts TCP and CONNECT but does not answer. Ordinary routed
+If an HTTP proxy accepted TCP and CONNECT but does not answer, opening a connection through it
+hangs without a limit, and retries accumulate goroutines, sockets, buffers and stacks. Ordinary routed
 traffic has no deadline for the CONNECT wait: the TCP timeout ended when the
 socket was established, and the urltest timeout applies only to probes. Closing the SOCKS client
-does not interrupt the core's blocked `http.ReadResponse`. Retries hold
-goroutines, sockets, buffers and stacks without a limit.
+does not interrupt the `http.ReadResponse` in which the core waits.
 
 A local stand, three waves of 256 requests with the client closing after 150 ms and
 a 20 s wait after each: goroutines 12 → 268 → 524 → 780, fd
@@ -55,10 +65,15 @@ one (`67e6c92cd`); upstream's bound (`484a6220b`) stood in five places, two of t
 stands in four, each a one-line `// lx: SPEC 161` insertion:
 
 - `connectAndClose` (`client_h2.go`) — HTTP/1.1 CONNECT;
-- `roundTripHTTP2` (`client_h2.go`) — HTTP/2 CONNECT, both for a plain dial and for a tunnel;
+- `openHTTP2` (`client_h2.go`) — HTTP/2 CONNECT, both for a plain dial and for a tunnel; the bound starts once the
+  stream is open, the dial and TLS before it are not covered;
 - `openTunnelHTTP1AndClose` (`tunnel_client.go`) — the HTTP/1.1 upgrade tunnel;
 - `openStream` (`client_h3.go`) — HTTP/3 CONNECT of the `http` outbound with `version: 3`, through
   `handshakeContextH3Lx`; the bound starts once the QUIC connection and the request stream are there.
+
+The proxy's HTTP/2 SETTINGS are awaited inside `http2client.Client.Open`, together with the dial. That wait has a bound
+of its own, `Config.SettingsTimeoutLx` (the same 15 s, `transport/http2client/settings_lx.go`), which only the HTTP client
+sets; the V2Ray HTTP and gRPC transports wait as upstream does.
 
 The HTTP/3 tunnel open (`OpenTunnel`, `masque-client`, extended CONNECT) is not bounded here: the WARP profile bounds it
 with `HTTP3ConnectBudget` (3 s), other profiles wait for the response as upstream does now.
@@ -78,7 +93,8 @@ in the header ends at the bound with `context.DeadlineExceeded`; a 503 comes bac
 the caller's cancellation and an earlier caller deadline win; bytes that came with the 200 survive the bound;
 answers right at the expiry give a working tunnel or the deadline, never a closed tunnel; on a failure
 the socket to the proxy is closed; the dial to the proxy gets no deadline of ours. Over HTTP/2 (`net/http` with TLS on loopback): a silent proxy ends at
-the bound and the stream is cancelled, a tunnel outlives the bound. lx-ci runs `./transport/http/` under `-race`
+the bound and the stream is cancelled, a tunnel outlives the bound, a dial slower than the bound is not cut, a proxy that never sends SETTINGS does not hold
+the first CONNECT or the next one. lx-ci runs `./transport/http/` under `-race`
 with `with_quic`.
 
 ## Handshakes of other proxy nodes
@@ -86,7 +102,7 @@ with `with_quic`.
 The same class of defect exists in every outbound that, after establishing TCP with the node's server,
 conducts an exchange synchronously inside `DialContext`: the router dials without a deadline, the client leaving
 does not cancel the dial, and a server that accepted the socket and went silent holds the dial forever. For
-the self-healing of `round_robin` (SPEC 138) this is also a lost signal: the open ends neither in
+the self-healing of `balancer` ([SPEC 138](../019-URLTEST/HISTORY.md#task-138)) this is also a lost signal: the open ends neither in
 success nor in an error.
 
 The shared package is `common/lxhandshake`, a wrapper around the library client without a copy of its code, for
@@ -96,7 +112,7 @@ starts a timer that cancels the exchange context. The underlying dial and the `d
 deadline. A call without this context passes as without the wrapper.
 
 Expiry returns `handshake timeout` with `os.ErrDeadlineExceeded` and `Timeout() == true` — for
-SPEC 054 this means "the path is dead". The threshold is the package variable `lxhandshake.Timeout`, `constant.TCPTimeout` by default;
+[SPEC 054](../019-URLTEST/HISTORY.md#task-054) this means "the path is dead". The threshold is the package variable `lxhandshake.Timeout`, `constant.TCPTimeout` by default;
 there is no config key, tests shorten it.
 
 | Protocol | What is bounded | By what | Where |
@@ -106,7 +122,7 @@ there is no config key, tests shorten it.
 | `httpupgrade` (transport of VLESS, VMess, Trojan) | the upgrade request and reading the response | upstream, `C.TCPTimeout` in `DialContext` | no edits of ours |
 | `shadowtls` v3 on standard TLS | the TLS handshake | upstream, the TLS config's handshake timeout | no edits of ours |
 
-`protocol/http/destination_refused_lx.go` turns a destination refusal into a SPEC 138 error
+`protocol/http/destination_refused_lx.go` turns a destination refusal into a [SPEC 138](../019-URLTEST/HISTORY.md#task-138) error
 (`lxDestinationRefused`).
 
 **Not touched:**
@@ -114,12 +130,12 @@ there is no config key, tests shorten it.
 - **`tor`** — a SOCKS client to a local tor process, not to a node's server; the wait there is
   tor building the circuit itself, with its own timings.
 - **VLESS `encryption`** — the handshake is already bounded by the dial deadline on the write and by a watchdog on the
-  context ([SPEC 050](../050-URLTEST_ZOMBIE_RUN_SURVIVES_RESTART/SPEC.md)); the contract is fixed
+  context ([SPEC 050](../050-URLTEST_ZOMBIE_RUN_SURVIVES_RESTART/SPEC.md)); the contract is covered
   by the tests `protocol/vless/lx_encryption_deadline_test.go` and `lx_encryption_guard_test.go`, a second
   watchdog on top would break it.
 - **`trusttunnel`** — CONNECT goes as an HTTP/2 or HTTP/3 stream on the caller's context; the session has its own
   timings: the `_check` probe (7 s) after 30 s of silence, CONNECT on a stale session — 3 s.
-- **`xhttp`** — the dial does not wait for the upload response (SPEC 061), the dial context after return — per
+- **`xhttp`** — the dial does not wait for the upload response ([SPEC 061](../061-XHTTP_DIAL_DOWNLOAD_DEADLOCK/SPEC.md)), the dial context after return — per
   [SPEC 077](../077-XHTTP_DIAL_CTX_CONTRACT/SPEC.md); a failure is seen on read.
 
 **Acceptance.** On a real `NewOutbound` or a transport client against loopback servers: a silent
@@ -140,7 +156,7 @@ There is no data from a user installation. The message from the launcher chat th
 started issue #74 shows immediate 503 responses — a different mode, without
 resource accumulation; this fix may not close the leak on that installation.
 
-For SOCKS, httpupgrade and ShadowTLS v3 the basis is the SPEC 138 stand on the NanoPi with live sing-box
+For SOCKS, httpupgrade and ShadowTLS v3 the basis is the [SPEC 138](../019-URLTEST/HISTORY.md#task-138) stand on the NanoPi with live sing-box
 servers (`kill -STOP` of the node's server), by the same §3.1 rule.
 
 ## Removal condition
@@ -149,12 +165,12 @@ Each place is removed separately, when the `sagernet/sing` in use or upstream si
 bounds this exchange itself, closing the socket on refusal and keeping the lifetime of a successful connection.
 Before removing, run the regression tests of that place.
 
-- **HTTP CONNECT** — the four marked places in `transport/http/client_h2.go`, `tunnel_client.go`, `client_h3.go` and
-  `transport/http/handshake_lx.go`; plus the Squid stand.
+- **HTTP CONNECT** — the four marked places in `transport/http/client_h2.go`, `tunnel_client.go`, `client_h3.go`,
+  `transport/http/handshake_lx.go`, and `SettingsTimeoutLx` in `transport/http2client`; plus the Squid stand.
 - **SOCKS** — when the `sing` SOCKS client bounds the handshake in time itself: the blocks
   `// lx: SPEC 161` in `protocol/socks/outbound.go` and `common/lxhandshake`.
 
-It has happened before: sync 166 removed both places when upstream bounded the handshakes, and sync 171 returned them
+A removal already had to be undone: sync [166](../051-UPSTREAM_MERGES/HISTORY.md#sync-166) removed both places when upstream bounded the handshakes, and sync [171](../051-UPSTREAM_MERGES/HISTORY.md#sync-171) returned them
 when upstream removed that limit. Before removing, check that the limit exists both in `sing` and in the
 call from sing-box, and that it was not removed in `upstream/testing`.
 

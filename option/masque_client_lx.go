@@ -28,13 +28,26 @@ const MASQUEProfileCloudflare = "cloudflare"
 type MASQUEClientLXOptions struct {
 	// Profile fills in what Cloudflare WARP needs and the config leaves unset.
 	// Empty means no profile: upstream behaviour.
-	Profile string `json:"profile,omitempty" enum:"cloudflare"`
+	Profile           string              `json:"profile,omitempty" enum:"cloudflare,standard"`
+	TunnelIdleTimeout *badoption.Duration `json:"tunnel_idle_timeout,omitempty"`
+	NetworkList       NetworkList         `json:"network_list,omitempty"`
 	// PrivateKey is the WARP registration key (base64 of the DER EC private
 	// key): the self-signed client certificate is issued from it at load.
 	PrivateKey string `json:"private_key,omitempty"`
 	// PublicKey is the key of the WARP server (base64 of the DER PKIX public
 	// key): the server is authenticated by it.
 	PublicKey string `json:"public_key,omitempty"`
+	// HandshakeDetour is the tag of the node the tunnel's connection is opened
+	// through before it moves to the direct line (SPEC 204). It needs the
+	// profile and, unlike the keys above, stays in the expanded options.
+	HandshakeDetour string `json:"handshake_detour,omitempty" reference:"outbound"`
+	// MTUByProfile marks an mtu filled in by the profile (SPEC 196): the
+	// alignment (SPEC 120) treats it as a default, not as a written value.
+	MTUByProfile bool `json:"-"`
+	// WARP marks a node expanded from `profile: cloudflare`: its server is WARP,
+	// and its refusals are read as such (SPEC 110 §15, G13). The same keys
+	// written in full do not set it.
+	WARP bool `json:"-"`
 }
 
 // What the profile fills in.
@@ -47,9 +60,12 @@ const (
 	// The certificate is issued once, at load, and the process lives for
 	// months; WARP accepts a long-lived one.
 	warpClientCertificateLifetime = 10 * 365 * 24 * time.Hour
-	// The period of the masque outbound, proven on the clients in the field;
-	// the default of the endpoint is 10 s.
+	// The period of the masque outbound of the 1.14 line, proven on the
+	// clients in the field; the default of the endpoint is 10 s.
 	warpKeepAlivePeriod = 30 * time.Second
+	// WARP loses fragmented IPv6, so the first QUIC packet of a browser (1298
+	// bytes over IPv6 in Chrome) has to fit whole (SPEC 196).
+	warpMTU = 1300
 )
 
 var warpHeaders = []struct{ name, value string }{
@@ -77,7 +93,12 @@ func (o *MASQUEClientEndpointOptions) ExpandLXProfile() (*MASQUEClientEndpointOp
 		if o.PrivateKey != "" || o.PublicKey != "" {
 			return nil, nil, E.New("private_key and public_key require profile: ", MASQUEProfileCloudflare)
 		}
+		if o.HandshakeDetour != "" {
+			return nil, nil, E.New("handshake_detour requires profile: ", MASQUEProfileCloudflare)
+		}
 		return nil, nil, nil
+	case "standard":
+		return o.expandStandardProfile()
 	case MASQUEProfileCloudflare:
 	default:
 		return nil, nil, E.New("unknown profile: ", o.Profile, ", expected ", MASQUEProfileCloudflare)
@@ -87,6 +108,9 @@ func (o *MASQUEClientEndpointOptions) ExpandLXProfile() (*MASQUEClientEndpointOp
 	}
 	if o.PublicKey == "" {
 		return nil, nil, E.New("profile cloudflare requires public_key")
+	}
+	if err := o.checkHandshakeDetour(); err != nil {
+		return nil, nil, err
 	}
 	// WARP has no tunnel over HTTP/1.1 (SPEC 110 §12).
 	if o.Version == 1 {
@@ -133,7 +157,7 @@ func (o *MASQUEClientEndpointOptions) ExpandLXProfile() (*MASQUEClientEndpointOp
 		})
 	}
 
-	expanded.MASQUEClientLXOptions = MASQUEClientLXOptions{}
+	expanded.MASQUEClientLXOptions = MASQUEClientLXOptions{HandshakeDetour: o.HandshakeDetour, WARP: true, TunnelIdleTimeout: o.TunnelIdleTimeout, NetworkList: o.NetworkList}
 	record("profile", o.Profile, nil, masqueProfileRemovedReason)
 	record("private_key", o.PrivateKey, nil, masqueProfileRemovedReason)
 	record("public_key", o.PublicKey, nil, masqueProfileRemovedReason)
@@ -149,6 +173,12 @@ func (o *MASQUEClientEndpointOptions) ExpandLXProfile() (*MASQUEClientEndpointOp
 	if expanded.HTTP2ConnectMode == "" {
 		expanded.HTTP2ConnectMode = warpHTTP2ConnectMode
 		record("http2_connect_mode", nil, expanded.HTTP2ConnectMode, masqueProfileReason)
+	}
+
+	if expanded.MTU == 0 {
+		expanded.MTU = warpMTU
+		expanded.MTUByProfile = true
+		record("mtu", nil, expanded.MTU, masqueProfileReason)
 	}
 
 	// The options of the resolved version carry the period to the client: the
@@ -197,11 +227,15 @@ func (o *MASQUEClientEndpointOptions) ExpandLXProfile() (*MASQUEClientEndpointOp
 // issueWARPClientCertificate wraps the registration key into the self-signed
 // certificate WARP expects from its clients, both as PEM.
 func issueWARPClientCertificate(privateKey *ecdsa.PrivateKey) (certificatePEM string, keyPEM string, err error) {
+	return issueMASQUEClientCertificate(privateKey, warpClientCertificateLifetime)
+}
+
+func issueMASQUEClientCertificate(privateKey *ecdsa.PrivateKey, lifetime time.Duration) (certificatePEM string, keyPEM string, err error) {
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		NotBefore:    now,
-		NotAfter:     now.Add(warpClientCertificateLifetime),
+		NotAfter:     now.Add(lifetime),
 	}
 	certificateDER, err := x509.CreateCertificate(rand.Reader, template, template, &privateKey.PublicKey, privateKey)
 	if err != nil {
@@ -217,7 +251,7 @@ func issueWARPClientCertificate(privateKey *ecdsa.PrivateKey) (certificatePEM st
 }
 
 // ParseMASQUEPrivateKey parses `private_key` of a WARP node: base64 of the DER
-// EC private key. Shared with the masque outbound.
+// EC private key.
 func ParseMASQUEPrivateKey(content string) (*ecdsa.PrivateKey, error) {
 	der, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {
@@ -227,7 +261,7 @@ func ParseMASQUEPrivateKey(content string) (*ecdsa.PrivateKey, error) {
 }
 
 // ParseMASQUEPublicKey parses `public_key` of a WARP node: base64 of the DER
-// PKIX public key. Shared with the masque outbound.
+// PKIX public key.
 func ParseMASQUEPublicKey(content string) (*ecdsa.PublicKey, error) {
 	der, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {
@@ -242,4 +276,47 @@ func ParseMASQUEPublicKey(content string) (*ecdsa.PublicKey, error) {
 		return nil, E.New("public_key is not an ECDSA key")
 	}
 	return ecPublicKey, nil
+}
+
+func (o *MASQUEClientEndpointOptions) expandStandardProfile() (*MASQUEClientEndpointOptions, []LXConfigChange, error) {
+	if o.HandshakeDetour != "" {
+		return nil, nil, E.New("handshake_detour requires profile cloudflare")
+	}
+	if o.Version != 0 && o.Version != 3 {
+		return nil, nil, E.New("legacy standard MASQUE requires HTTP/3")
+	}
+	if o.PublicKey != "" {
+		if _, err := ParseMASQUEPublicKey(o.PublicKey); err != nil {
+			return nil, nil, E.Cause(err, "parse public_key")
+		}
+	}
+	expanded := *o
+	expanded.MASQUEClientLXOptions = MASQUEClientLXOptions{TunnelIdleTimeout: o.TunnelIdleTimeout, NetworkList: o.NetworkList}
+	expanded.Version = 3
+	expanded.DisableVersionFallback = true
+	if expanded.Protocol == "" {
+		expanded.Protocol = "connect-ip"
+	}
+	var tlsOptions OutboundTLSOptions
+	if o.TLS != nil {
+		tlsOptions = *o.TLS
+	}
+	tlsOptions.Enabled = true
+	if o.PrivateKey != "" {
+		if len(tlsOptions.ClientCertificate) > 0 || tlsOptions.ClientCertificatePath != "" || len(tlsOptions.ClientKey) > 0 || tlsOptions.ClientKeyPath != "" {
+			return nil, nil, E.New("private_key conflicts with explicit TLS client credentials")
+		}
+		privateKey, err := ParseMASQUEPrivateKey(o.PrivateKey)
+		if err != nil {
+			return nil, nil, E.Cause(err, "parse private_key")
+		}
+		certificatePEM, keyPEM, err := issueMASQUEClientCertificate(privateKey, 24*time.Hour)
+		if err != nil {
+			return nil, nil, E.Cause(err, "issue client certificate")
+		}
+		tlsOptions.ClientCertificate = badoption.Listable[string]{certificatePEM}
+		tlsOptions.ClientKey = badoption.Listable[string]{keyPEM}
+	}
+	expanded.TLS = &tlsOptions
+	return &expanded, nil, nil
 }

@@ -11,6 +11,7 @@ ARCHMAP.scenarios.push({
     "dns.rules:",
     "  0: { query_type: [A, AAAA], server: fake }",
     "dns.final: remote",
+    "route.default_domain_resolver: remote",
     "route.rules:",
     "  0: { action: sniff }",
     "  1: { protocol: dns, action: hijack-dns }",
@@ -50,7 +51,7 @@ ARCHMAP.scenarios.push({
       title: "The query goes to the built-in DNS",
       text: [
         "The router parses the query, finds the app that owns it and hands the query to the DNS router.",
-        "Handling runs in a separate goroutine. The call came from the packet read loop, and waiting for the server's answer there is not allowed: all traffic would stop. This is our insert. No more than 256 queries run at once, the excess ones are dropped, and the app retries."
+        "Handling runs in a separate goroutine. The call came from the packet read loop, and waiting for the server's answer there is not allowed: all traffic would stop. This is our insert. No more than 256 queries run at once. The core drops the excess ones, and the app repeats them itself."
       ],
       src: ["core:route/dns.go#HijackDNSPacket"],
       set: { "Process": "com.android.chrome" },
@@ -62,14 +63,14 @@ ARCHMAP.scenarios.push({
       text: [
         "DNS has its own list of rules. A query of type A matches rule 0, which names the server fake."
       ],
-      src: ["core:dns/router.go#Exchange", "core:dns/router.go#matchDNS"],
+      src: ["core:dns/router.go#ExchangeAsync", "core:dns/router.go#walkDNSRules"],
       set: { "DNS rule": "0: query_type=A → fake", "Server": "fake (fakeip)" }
     },
     {
       node: "dns.fakeip",
       title: "Fake address",
       text: [
-        "The fakeip server contacts nothing. It takes the next free address from its range, remembers the 'address, domain' pair and answers with this address."
+        "The fakeip server contacts nothing. It takes the next free address from its range, remembers the “address, domain” pair and answers with this address. The pair is stored before the answer goes out: when the app comes with this address, the domain is already in the table. A repeated query about example.com gets the same address."
       ],
       src: ["core:dns/transport/fakeip/fakeip.go#Exchange", "core:dns/transport/fakeip/store.go#Create"],
       set: { "Answer": "198.18.0.5 (instead of the real address)" }
@@ -106,26 +107,26 @@ ARCHMAP.scenarios.push({
       node: "outbound.proxy",
       title: "The domain goes to the node's server",
       text: [
-        "The domain rule selects the proxy group. The node passes its server the domain, not an address, and the server resolves it. No real DNS query about example.com left the device at all."
+        "The domain rule selects the proxy group. The node passes its server the domain, not an address, and the server resolves it. No DNS query about example.com left the device."
       ],
       src: ["core:route/route.go#matchRule"],
       wire: [["IP", "device → node-a server"], ["TCP", ":443"], ["TLS", "to the node-a server"], ["VLESS", "→ example.com:443"]]
     },
     {
       node: "dialer.resolve",
-      title: "What if the outbound is direct",
+      title: "If the outbound is direct",
       text: [
         "A domain does not suit the direct outbound: a socket needs an address. Then the core resolves the domain itself, with an internal query to the DNS router.",
-        "Internal queries are not given fakeip: rule 0 is skipped, and the query goes to the server remote."
+        "The DNS server for such queries is named by default_domain_resolver, here it is remote, and the DNS rules are not asked. If a query of the core does go through the rules, those that lead to fakeip are skipped: the core needs a real address."
       ],
-      src: ["core:common/dialer/resolve.go#NewResolveDialer", "core:dns/router.go#Lookup"],
+      src: ["core:common/dialer/resolve.go#NewResolveDialer", "core:dns/router.go#Lookup", "core:common/dialer/dialer.go#NewDNSQueryOptions", "core:dns/router.go#resolveDNSRoute"],
       set: { "Server": "remote (https)" }
     },
     {
       node: "dns.transports",
       title: "The real query",
       text: [
-        "The https transport opens a connection to the DNS server through the core's regular dialer, in this config through the outbound proxy, and sends the query. The answer goes into the cache."
+        "The https transport opens a connection to the DNS server through its dialer and sends the query. In this config the connection goes through the outbound proxy. The answer goes into the cache."
       ],
       src: ["core:dns/transport/https.go", "core:dns/client.go#Exchange"],
       wire: [["IP", "device → node-a server"], ["TLS", "to the node-a server"], ["VLESS", "→ DNS server :443"], ["HTTPS", "DNS query A example.com"]]

@@ -9,11 +9,7 @@ package wireguard
 
 import (
 	"context"
-	"errors"
-	"net"
 	"net/netip"
-	"strconv"
-	"syscall"
 	"testing"
 	"time"
 
@@ -75,19 +71,6 @@ func newQuiesceTestEndpoint(t *testing.T) (*Endpoint, pause.Manager, uint16) {
 // port itself: the device's bind runs asynchronously after Start, a listen_port
 // bind is not retried, and a probe holding the port at that instant left the
 // device down for good ("address already in use", the old flake of this file).
-func udpPortHeld(port uint16) bool {
-	conn, err := net.Dial("udp4", "127.0.0.1:"+strconv.Itoa(int(port)))
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
-	if _, err = conn.Write([]byte{0}); err != nil {
-		return !errors.Is(err, syscall.ECONNREFUSED)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	_, err = conn.Read(make([]byte, 1))
-	return !errors.Is(err, syscall.ECONNREFUSED)
-}
 
 // waitUDPPort polls until the port is held (or free) or the window runs out.
 func waitUDPPort(port uint16, held bool, within time.Duration) bool {
@@ -133,10 +116,9 @@ func TestQuiesceForShutdownClosesSocket(t *testing.T) {
 
 // A network wake after the pre-pass must not bring the device back Up: the box
 // is closing, and an Up would reopen the socket the pre-pass has just released.
-// (On the 1.14 line the pauseSeq stamp stopped only an event queued before the
-// quiesce; this one arrives after it.) A lost ICMP reply reads as a held port,
-// so "held" counts only when three probes in a row agree, before the quiesce
-// (the device's own Up has run) and after the wake.
+// A lost ICMP reply reads as a held port, so "held" counts only when three
+// probes in a row agree, before the quiesce (the device's own Up has run) and
+// after the wake.
 func TestNetworkWakeAfterQuiesceKeepsSocketClosed(t *testing.T) {
 	e, manager, port := newQuiesceTestEndpoint(t)
 	if !udpPortHeldSure(port) {

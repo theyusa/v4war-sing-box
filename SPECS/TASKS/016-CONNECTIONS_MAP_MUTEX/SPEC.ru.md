@@ -1,4 +1,4 @@
-# SPEC 016 — Connections: гонка map (нет мьютекса в ApplyEvents/Filter/Iterator)
+# SPEC: 016 — CONNECTIONS_MAP_MUTEX
 
 > 🌐 English version: **[SPEC.md](SPEC.md)**.
 
@@ -9,40 +9,42 @@
 | Тип | B (bug) — долг ядра: data race → fatal |
 | Статус | C (complete) — `sync.Mutex` добавлен в `Connections`, race-тест зелёный под `-race` |
 | Приоритет | High — приводил к `fatal error` и abort всего процесса при ≥2 подписчиках `CommandConnections` |
-| Файл | `experimental/libbox/command_types.go` |
-| Связанные | [[SPECS/TASKS/014-CLASH_API_TO_COMMANDCLIENT_MIGRATION]] · [[SPECS/TASKS/015-COMMAND_PROTOCOL_RPC_EXTENSIONS]] |
+| Файл | `experimental/libbox/command_connections.go` |
+| Связанные | [SPEC 014](../014-CLASH_API_TO_COMMANDCLIENT_MIGRATION/SPEC.ru.md) · [SPEC 015](../015-COMMAND_PROTOCOL_RPC_EXTENSIONS/SPEC.ru.md) |
 
-Клиентский обход LxBox §170 (per-client аккумуляторы) остаётся штатной схемой для
-потребителей разной скорости/фильтра; мьютекс — страховка корректности класса и защита
-от третьего потребителя, не повод откатывать клиентскую схему.
+При двух подписчиках `CommandConnections` на один `*Connections` ядро падало с `fatal error`:
+методы класса читали и писали общую map без мьютекса. Мьютекс добавлен. Клиентский обход LxBox §170
+(per-client аккумуляторы) остаётся штатной схемой для потребителей разной скорости и фильтра.
+
+## Оглавление
+
+- [Реализация (Fixed)](#реализация-fixed)
+- [Симптом](#симптом)
+- [Корень](#корень)
+- [Почему гонка проявилась](#почему-гонка-проявилась)
+- [Клиентский обход (уже сделан, не заменяет фикс ядра)](#клиентский-обход-уже-сделан-не-заменяет-фикс-ядра)
+- [Предлагаемый фикс ядра](#предлагаемый-фикс-ядра)
+- [Проверка](#проверка)
+- [Референс клиентской стороны](#референс-клиентской-стороны)
 
 ## Реализация (Fixed)
 
-`Connections` получил `access sync.Mutex`. Под локом — все публичные методы, трогающие
-`connectionMap`/`input`/`filtered`: `ApplyEvents`, `FilterState`, `SortByDate/Traffic/TrafficTotal`,
-`Iterator`. Тонкости, заложенные в фикс:
+У `Connections` есть `access sync.Mutex`, вставки — в блоках `// lx:`. Под ним работают все три
+метода, которые трогают карту: `ApplyEvents`, `Get`, `Query`. Друг друга они не зовут, а `Get` и
+`Query` возвращают копии, поэтому наружу из-под блокировки ничего не уходит.
 
-- **Нереентрантность.** `ApplyEvents` внутри звал `FilterState` (строка 174). `sync.Mutex`
-  не реентрантный → прямой лок в обоих методах = deadlock. Поэтому `FilterState` разделён
-  на публичный (берёт лок) и приватный `filterState` (тело без лока); `ApplyEvents` зовёт
-  приватный под уже взятым локом. Поле `filterState int32` переименовано в `filterStateValue`
-  (имя `filterState` занято приватным методом — поле и метод в одном namespace типа).
-- **`evictClosedConnections`** оставлен без собственного лока: он приватный и вызывается
-  только из `ApplyEvents`, который лок уже держит.
-- **`Iterator` отдаёт КОПИЮ** `filtered` (`append([]Connection(nil), c.filtered...)`):
-  gomobile-потребитель обходит итератор уже вне Go-вызова (лок отпущен), поэтому снимок, а
-  не живой срез, который параллельный `ApplyEvents`/`SortBy` перезаписывает.
+Проверка: `experimental/libbox/command_connections_race_lx_test.go` —
+`go test -race -run TestConnectionsConcurrentAccess`: два писателя `ApplyEvents`, читатели `Get`
+и `Query` на одном `*Connections`.
 
-Верификация: `experimental/libbox/command_types_race_test.go` —
-`go test -race -run TestConnectionsConcurrentAccess` зелёный (writer `ApplyEvents` ∥ 3
-readers `Iterator`/`FilterState`/`SortByDate` на одном `*Connections`, 2000 раундов).
-`go build ./...` и `-tags with_lx_command` зелёные, `gofmt` чистый.
+Разделы ниже описывают накопитель линии 1.14, где гонку нашли; как она вернулась в 1.15 —
+в [HISTORY.md](HISTORY.md).
 
 ## Симптом
 
 При двух одновременных подписчиках на `CommandConnections` (например клиент с
 открытым Stats-экраном + клиент-профайлер, оба слушают connections-стрим)
-процесс падает:
+процесс падал:
 
 ```
 fatal error: concurrent map iteration and map write
@@ -57,7 +59,7 @@ libbox.(*Connections).ApplyEvents(...)
 ## Корень
 
 `Connections` (command_types.go:115) держит разделяемое изменяемое состояние
-**без какой-либо синхронизации**:
+без какой-либо синхронизации:
 
 ```go
 type Connections struct {
@@ -69,12 +71,12 @@ type Connections struct {
 }
 ```
 
-Методы, читающие/пишущие это состояние, вызываются из РАЗНЫХ горутин (по одной
+Методы, читающие/пишущие это состояние, вызываются из разных горутин (по одной
 на gRPC-подписчика `handleConnectionsStream`), но не защищены:
 
 | Метод | Строки | Доступ к connectionMap/input/filtered |
 |---|---|---|
-| `ApplyEvents` | 129-179 | пишет map (142/157), пересоздаёт (134), удаляет, **итерирует map** (170) |
+| `ApplyEvents` | 129-179 | пишет map (142/157), пересоздаёт (134), удаляет, итерирует map (170) |
 | `evictClosedConnections` | 181-190 | итерирует + delete map (182/187) |
 | `FilterState` | 192-212 | читает input, пишет filtered |
 | `SortByDate/Traffic/TrafficTotal` | 214-252 | сортирует filtered in-place |
@@ -89,18 +91,18 @@ type Connections struct {
 → если фасад/хост шарит один `*Connections` между подписчиками, гонка
 неизбежна при ≥2 активных потребителях.
 
-## Почему всплыло сейчас
+## Почему гонка проявилась
 
 До CommandClient-миграции connections-стрим в реальных хостах слушал максимум
 один потребитель. С появлением второго (LxBox §168 поднял profilerClient
 параллельно screenClient) гонка стала воспроизводимой за ~20с под трафиком
 (device CPH2411/Android15).
 
-## Клиентский обход (уже сделан, НЕ заменяет фикс ядра)
+## Клиентский обход (уже сделан, не заменяет фикс ядра)
 
 LxBox §170 развёл аккумулятор по-клиентно: отдельный `*Connections` на каждого
 подписчика (`screenAccumulator` + `profilerAccumulator` в `BoxCommandClient.kt`)
-→ две независимые map, горутины не пересекаются. Это убирает краш для ДВУХ
+→ две независимые map, горутины не пересекаются. Это убирает краш для двух
 известных потребителей, но:
 - не чинит сам класс гонки в ядре;
 - третий потребитель `CommandConnections` (или любой хост, шарящий один
@@ -131,11 +133,11 @@ func (c *Connections) ApplyEvents(events *ConnectionEvents) {
 // ApplyEvents — оно приватное), FilterState, SortBy*, Iterator-snapshot.
 ```
 
-Тонкость: `Iterator()` отдаёт наружу срез `filtered` — под локом сделать
-**копию** для итератора, чтобы потребитель не держал лок во время обхода и не
+`Iterator()` отдаёт наружу срез `filtered` — под локом сделать
+копию для итератора, чтобы потребитель не держал лок во время обхода и не
 читал срез, мутируемый параллельным `ApplyEvents`.
 
-После фикса ядра клиентский обход §170 можно упростить обратно к одному
+После фикса ядра клиентский обход LxBox §170 можно упростить обратно к одному
 shared-аккумулятору (необязательно — текущий per-client тоже корректен).
 
 ## Проверка

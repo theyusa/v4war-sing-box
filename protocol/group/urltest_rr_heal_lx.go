@@ -2,7 +2,7 @@ package group
 
 // lx:begin SPEC 138 round_robin self-heal: outcomes, the retry, the check and the replacement
 //
-// The rules are those of SPECS/TASKS/138-URLTEST_RR_SKIP_DEAD_SLOT/ALGORITHM.md: the
+// The rules are those of SPECS/TASKS/019-URLTEST/ALGORITHM_BALANCER.md: the
 // classes of a failed open (§2), the retry and the replacement (§5), the rounds —
 // the check of the pool and the replacement search (§4.2) — and their pause (§4.6).
 //
@@ -754,19 +754,8 @@ func (g *URLTestGroup) rrProbeNode(ctx context.Context, member adapter.Outbound)
 		result.err = E.New("outbound not found: ", result.leaf)
 		return result
 	}
-	testCtx, cancel := context.WithTimeout(ctx, rrProbeTimeout())
-	defer cancel()
-	done := make(chan urlTestResult, 1)
-	go func() {
-		delay, err := urltest.URLTest(testCtx, g.link, leaf)
-		done <- urlTestResult{delay, err}
-	}()
-	select {
-	case outcome := <-done:
-		result.delay, result.err = outcome.delay, outcome.err
-	case <-testCtx.Done():
-		result.err = testCtx.Err()
-	}
+	outcome := probeOnceLx(ctx, rrProbeTimeout(), g.link, leaf)
+	result.delay, result.err = outcome.delay, outcome.err
 	result.answered = result.err == nil
 	return result
 }
@@ -1441,8 +1430,15 @@ func (s *URLTest) rrHasCandidate() bool {
 
 // rrWriteSlot writes a slot for the self-heal under URLTestGroup.checking, taken for
 // the write only (§5); held is false, with nothing written, when the flag is busy (a
-// run does the same work) or the round has been aborted.
+// run does the same work) or the round has been aborted. A run that starts during
+// the write waits for it (runGate.slotWrite) and does not find the flag busy.
 func (s *URLTest) rrWriteSlot(ctx context.Context, write func() bool) (written, held bool) {
+	gate := &s.group.runs
+	gate.slotWrite.Lock()
+	defer gate.slotWrite.Unlock()
+	if gate.inFlight() {
+		return false, false
+	}
 	if !s.group.checking.CompareAndSwap(false, true) {
 		return false, false
 	}

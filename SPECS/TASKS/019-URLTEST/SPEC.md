@@ -2,12 +2,12 @@
 
 > 🌐 Русская версия: **[SPEC.ru.md](SPEC.ru.md)**.
 
-**Feature:** [URLTEST_BALANCE](../../FEATURES/007-URLTEST_BALANCE/FEATURE.md)
+**Features:** [URLTEST_BALANCE](../../FEATURES/007-URLTEST_BALANCE/FEATURE.md) · [HOTFIXES](../../FEATURES/004-HOTFIXES/FEATURE.md)
 
 | Field | Value |
 |------|----------|
 | Type | F (feature) — `urltest` group modes: `fastest`, hold, ordered `failover`, `balancer` with a pool and sticky; a shared check layer. A standing task for the area |
-| Status | I — in releases: balancer self-healing since `v1.14.4-lx.37`, modes and the shared layer since `v1.14.4-lx.40`, the `fastest` revision of 2026-12-07 in `v1.14.7-lx.49`; the light group list and `GetGroup` ship in `v1.14.8-lx.51` (tag not cut yet). Only the pool and sticky are verified on a device (2026-07-15); the rest is unit tests and loopback stands, not run on a device or in the field |
+| Status | I (implemented) — in releases: balancer self-healing since `v1.14.4-lx.37`, modes and the shared layer since `v1.14.4-lx.40`, the `fastest` revision of 2026-12-07 in `v1.14.7-lx.49`; the light group list and `GetGroup` since `v1.14.8-lx.51`, `base_domain` and chains since `v1.14.10-lx.58`. Only the pool and sticky are verified on a device (2026-07-15); the rest is unit tests and loopback stands, not run on a device or in the field |
 | Build tag | — for group logic (`protocol/group`); group status fields, `GetGroup`, `GetPool`, `sing-box api group pool` — under `with_lx_command` |
 | Algorithm | [ALGORITHM.md](ALGORITHM.md) — the shared layer and the `fastest`, hold and `failover` policies; [ALGORITHM_BALANCER.md](ALGORITHM_BALANCER.md) — `balancer` pool self-healing. The selection rules live there, this file is the contract |
 | Related | [FEATURE 007](../../FEATURES/007-URLTEST_BALANCE/FEATURE.md); [FEATURE 004](../../FEATURES/004-HOTFIXES/FEATURE.md) (register of behaviour changes without a knob); [FEATURE 006](../../FEATURES/006-OBSERVABILITY/FEATURE.md) (group status); [015](../015-COMMAND_PROTOCOL_RPC_EXTENSIONS/SPEC.md) (`URLTestOutbound`, group RPC); [020](../020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.md) (node idle suspend, reachability gate); [050](../050-URLTEST_ZOMBIE_RUN_SURVIVES_RESTART/SPEC.md) (run cancellation on close); [052](../052-NETSTACK_CONNECT_DEADLINE/SPEC.md) (15-second open errors); [139](../139-CONNECTION_TEST/SPEC.md) (connection test); [161](../161-HTTP_CONNECT_OUTAGE_LEAK/SPEC.md) (handshake deadline of proxy nodes); [164](../164-IMPAIR_OUTBOUND/SPEC.md) (`impair` for stands) |
@@ -17,6 +17,21 @@ The task collects everything done in the `urltest` area, and new changes to the 
 behaviour goes in by editing this file (and, if the rules change, editing ALGORITHM first) and by an
 entry in [HISTORY.md](HISTORY.md), not by a new task number (owner's decision 2026-12-08).
 The texts of earlier tasks, analyses and rejected options are in the HISTORY.md entries.
+
+## Contents
+
+- [1. Modes](#1-modes)
+- [2. `balancer`: pool and sticky](#2-balancer-pool-and-sticky)
+- [3. Config](#3-config)
+- [4. Shared check layer](#4-shared-check-layer)
+- [5. Error opening a live connection](#5-error-opening-a-live-connection)
+- [6. What the group exposes](#6-what-the-group-exposes)
+- [7. Guarantees](#7-guarantees)
+- [8. Limits](#8-limits)
+- [9. Differences from upstream without a knob and the cost of a merge](#9-differences-from-upstream-without-a-knob-and-the-cost-of-a-merge)
+- [10. How it is verified](#10-how-it-is-verified)
+- [11. Owner's decisions that are not reopened](#11-owners-decisions-that-are-not-reopened)
+- [12. Open](#12-open)
 
 ## 1. Modes
 
@@ -174,14 +189,21 @@ with a connection error.
 - **Scheduled and forced runs** — [ALGORITHM §4.1](ALGORITHM.md#41-runs). A scheduled run counts a
   record as fresh only if it was made after the end of the previous scheduled run, so nodes are
   probed every `interval`, not every other tick; a scheduled tick sooner than `interval/2` after the
-  end of the previous one is skipped. A forced run is a recheck from the daemon API or the clash API,
+  end of the previous one is skipped. The balancer has neither the freshness nor the pause: its
+  scheduled run probes the pool nodes every time. A forced run is a recheck from the daemon API or the clash API,
   a network change signal, the penalty valve, a cascade from a parent.
+- **A member that is not ready** — a tunnel node (`masque-client`, `openvpn`, `openconnect`, `sstp`,
+  `ikev2` without `on_demand`, and a node behind a `detour` to one) that refused a probe because its
+  tunnel was not up is probed again 5, 15 and 30 s later; the first answer ends the series, and
+  the selection is revised by the rules of the mode. No run waits for it; the numbers are
+  constants. Line 1.15 — [ALGORITHM §4.7](ALGORITHM.md#47-a-member-that-is-not-ready).
 - **A member group** — one request through it in a scheduled run and in a complaint run; a forced
   cascade run rechecks only the auto group that the parent's policy reached; a selector is never
   expanded — [ALGORITHM §4.2](ALGORITHM.md#42-member-group).
 - **Storm protection** — one run in flight per group; a forced request joins a forced one in
   progress, waits for the end of a scheduled one, and within 5 s after the end of a forced one takes
-  the ready result — [ALGORITHM §4.3](ALGORITHM.md#43-storm-protection).
+  the ready result. A run cut short by its requester and a run started before the last network change
+  signal answer nobody else: a new one goes. Closing the group ends any run of it — [ALGORITHM §4.3](ALGORITHM.md#43-storm-protection).
 - **Network change** — a forced run of every auto group; a group outside the active tree skips it
   when idle suspend is on; penalties are zeroed in any case —
   [ALGORITHM §4.4](ALGORITHM.md#44-network-change).
@@ -264,7 +286,7 @@ A unary snapshot; for a group that is not `balancer` — an empty list, not an e
 
 ### 6.4. Other
 
-- **The connection list** shows the node through which the connection actually went, after a retry —
+- **The connection list** shows the node through which the connection went; after a retry —
   the retry node; the daemon repeats the "new connection" event when the node is selected.
 - **`URLTestOutbound`** (a measurement of one item or a group from the app) returns the result only in
   the reply to the call.
@@ -278,7 +300,7 @@ A unary snapshot; for a group that is not `balancer` — an empty list, not an e
 ## 7. Guarantees
 
 The full lists are [ALGORITHM §6](ALGORITHM.md#6-what-must-hold) and
-[ALGORITHM_BALANCER §6](ALGORITHM_BALANCER.md#6-what-must-hold). For a consumer the main points are:
+[ALGORITHM_BALANCER §6](ALGORITHM_BALANCER.md#6-what-must-hold). For a consumer:
 
 - in `fastest` and hold a node's record is erased only by a probe; a connection error never does (I8);
 - one connection gets no more than one second attempt from the group, and it does not move the
@@ -287,7 +309,8 @@ The full lists are [ALGORITHM §6](ALGORITHM.md#6-what-must-hold) and
   death and by the final selection of a run does, per `interrupt_exist_connections` (I13);
 - in `failover` there is one node for both networks, a node below the current one gets probes only on
   the ladder and traffic only in a retry, a move upwards needs two answers (I1–I3a);
-- one run in flight per group, no more than one forced run per 5 s (I4);
+- one run in flight per group, no more than one whole forced run per 5 s, except one more after a
+  network change signal (I4);
 - a UDP error does not change a record in any mode except the balancer (I5);
 - a measurement from the app does not change liveness (I7);
 - in `balancer` a live node does not change its slot, the keys of live slots do not move other than
@@ -300,7 +323,7 @@ The full lists are [ALGORITHM §6](ALGORITHM.md#6-what-must-hold) and
 ## 8. Limits
 
 - There is no UDP check (STUN): a node with live TCP and dead UDP is not detected in any mode.
-- There is no leaving a slow but live node: if it answers, it is alive. Whoever needs speed takes
+- There is no leaving a slow but live node: if it answers, it is alive. For selection by speed there is
   `fastest` with a numeric `tolerance`.
 - Penalties are counted per connection, not per destination: a burst to one site gives as many
   penalties as it has connections.
@@ -347,10 +370,10 @@ penalties (`urltest_penalty_lx.go`), complaints (`urltest_complaint_lx.go`), run
 (`urltest_runs_lx.go`), the urgent switch (`urltest_urgent_lx.go`), the tick (`urltest_tick_lx.go`),
 the pool and self-healing (`urltest_balance_lx.go`, `urltest_pool_lx.go`, `urltest_rr_*_lx.go`),
 status (`urltest_status_lx.go`), one-line entry points (`urltest_hooks_lx.go`). The `tolerance` type
-is `option/urltest_tolerance_lx.go`.
+is `option/urltest_tolerance_lx.go`, the mode names are `constant/urltest_lx.go`.
 
 `// lx:` insertions into upstream files: `protocol/group/urltest.go` (entry points into lx code, no
-branching by mode), `constant/proxy.go` (mode names), `option/group.go` (the `tolerance` type, the
+branching by mode), `option/group.go` (the `tolerance` type, the
 `balancer` block), `daemon/started_service.proto` and `daemon/started_service.go` (the `Group` and
 `GroupItem` fields, `GetGroup`, `GetPool`, the call of the light list in `SubscribeGroups`),
 `cmd/sing-box/cmd_api_group_show.go`, `experimental/libbox/command_types.go`,
@@ -401,7 +424,7 @@ branching by mode), `constant/proxy.go` (mode names), `option/group.go` (the `to
 - Status: group details by an active `GetGroup` request, not by pushing subscription frames; the list
   is no more than 10 nodes; new clients do not support old cores (2026-12-07;
   [168, chronology](HISTORY.md#task-168-history)).
-- Tick freshness from the end of the previous run and an `interval/2` pause in all modes (2026-10-11;
+- Tick freshness from the end of the previous run and an `interval/2` pause in all modes except the balancer (2026-10-11;
   [125](HISTORY.md#task-125)).
 - Balancer: slots are fixed, sticky by slot number, turning sticky off is `["none"]`;
   `least_connection` and `ttl_map` rejected ([019](HISTORY.md#task-019), log).

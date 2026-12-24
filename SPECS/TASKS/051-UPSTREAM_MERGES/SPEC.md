@@ -7,7 +7,7 @@
 | Field | Value |
 |------|----------|
 | Type | R (sync) — a permanent task: all merges of `upstream/stable` into `lx`. Each merge is an entry in [HISTORY.md](HISTORY.md) |
-| Status | O — live; closed only together with the fork |
+| Status | O (open) — live; closed only together with the fork |
 | Base | `upstream/stable` = `b66874723` (v1.14.10, 2026-12-19), merge `f5bd99fde`, drift 0 at the time of the merge |
 | Related | [FEATURE 005](../../FEATURES/005-UPSTREAM_SYNC/FEATURE.md) (the watchlist DROP / REWORK / HOLD / CONSTRAINT), [runbook](../../../docs-lx/lx-release-runbook.md) (the ritual), [FEATURE 004](../../FEATURES/004-HOTFIXES/FEATURE.md) (the hotfix register), [155](../155-UPSTREAM_MIGRATION_1_15/SPEC.md) (the move to the 1.15 line — separately) |
 
@@ -16,7 +16,7 @@ Since 2026-12-08 syncs do not get their own numbers; all of them are kept here, 
 ## 1. How to keep it
 
 - **A merge is an entry in HISTORY.md, at the top.** The heading is `## YYYY-MM-DD — v<X.Y.Z> + N`, preceded by the anchor `<a id="sync-YYYY-MM-DD"></a>` (the date of the merge commit). The row in the table of contents of HISTORY.md is also at the top. The sections of an entry follow the pattern of the latest syncs: what upstream brought (a table of commits), submodules, core conflicts, auto-merge, accepted behavior changes, dependencies, FEATURE 004 hotfixes, checks, the run by the runbook §1.4, what is left.
-- **SPEC.md is rewritten for the new state** in the same commit: the base (§2), the last sync and its tail (§3), the behavior changes in force (§4), hotfixes (§5), the conflict zone (§6). What stopped being current stays only in the history.
+- **SPEC.md is rewritten for the new state** in the same commit: the base (§2), the last sync and its tail (§3), the behavior changes in force (§4), hotfixes (§5), the conflict zone (§6). Outdated content stays only in the history.
 - **Constraints that outlive syncs** (the outcomes DROP / REWORK / HOLD / CONSTRAINT) are kept in the watchlist of [FEATURE 005](../../FEATURES/005-UPSTREAM_SYNC/FEATURE.md); a sync entry links to a watchlist row instead of copying it.
 - **A separate task** is needed only for a move to a new upstream minor line (like [155](../155-UPSTREAM_MIGRATION_1_15/SPEC.md)) or for work that a sync caused but that lives longer than it (a hotfix, a rework of a feature). A change of old behavior because of a sync is made in the task that owns that behavior.
 - References from outside (changelog, release notes, issues) lead to the entry: `https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/051-UPSTREAM_MERGES/HISTORY.md#sync-YYYY-MM-DD`.
@@ -28,23 +28,24 @@ Since 2026-12-08 syncs do not get their own numbers; all of them are kept here, 
 | `upstream/stable` in `lx` | `b66874723` — v1.14.10, merge `f5bd99fde` (2026-12-19). Measure drift with the runbook §2 before every tag |
 | `upstream.version` | `1.14.10` |
 | Go | `go.version` = `go1.27.5`, the newest release (the owner's decision of 2026-12-12); upstream and the macOS 10.13 and Windows 7 legs are on `1.26.12`; `go` in `go.mod` is `1.26.0` |
-| `go.mod` | four `replace` on the fork submodules; `x/*`, `grpc`, `genproto`, `go-jose`, `klauspost/compress`, `pion/dtls`, `pion/transport` are newer than upstream, marked `lx:` |
+| `go.mod` | five `replace` on the fork submodules; `x/*`, `grpc`, `genproto`, `go-jose`, `klauspost/compress`, `pion/dtls`, `pion/transport` are newer than upstream, marked `lx:` |
 | `CRONET_GO_VERSION`, NDK, JDK, protoc | match upstream or are marked `lx:` (NDK r28c) |
 
-The fork submodules (gitlinks at `f5bd99fde` and later):
+The fork submodules (the gitlinks of `lx` on 2026-12-22):
 
 | Submodule | Gitlink | What we hold on top of upstream (among other things) |
 |---|---|---|
 | `sing-tun` | `382ff0b` — a merge of the upstream pin `72d5a0b` | [040](../040-SINGTUN_ACCEPTLOOP_SELFHEAL/SPEC.md) accept loop self-heal, [173](../173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.md) `rp_filter` restore |
-| `wireguard-go` | `2a1d5c9` — a merge of the upstream pin `e688bed` | AWG, [025](../025-AWG_TRANSPORT_PADDING_OVERRUN/SPEC.md), [026](../026-AWG_MAGIC_VS_RESERVED_CLEAR/SPEC.md), [041](../041-WG_HANDSHAKE_GIVEUP_REBIND/SPEC.md) |
+| `wireguard-go` | `2774bce` — `2a1d5c9` (a merge of the upstream pin `e688bed`) plus our commit | AWG, [025](../025-AWG_TRANSPORT_PADDING_OVERRUN/SPEC.md), [026](../026-AWG_MAGIC_VS_RESERVED_CLEAR/SPEC.md), [041](../041-WG_HANDSHAKE_GIVEUP_REBIND/SPEC.md), [195](../195-WG_WARP_SESSION_REFUSAL/SPEC.md) |
 | `gvisor` | `117243a` | [048](../048-GVISOR_HANDSHAKE_NIL_CRASH/SPEC.md) |
 | `utls` | `5b1d579` | [086](../086-UTLS_FORK/HISTORY.md#task-086), [087](../086-UTLS_FORK/HISTORY.md#task-087), [118](../086-UTLS_FORK/HISTORY.md#task-118), [122](../086-UTLS_FORK/HISTORY.md#task-122) |
+| `sing-quic` | `39411bc` — the upstream pin `a512d10` plus our commits | [193](../193-QUIC_CLIENT_DATAGRAM_ORDER/SPEC.md) |
 
 ## 3. The last sync and what is left from it
 
 v1.14.10 (19 commits, merge `f5bd99fde`, 2026-12-19) — the entry [2026-12-19](HISTORY.md#sync-2026-12-19). The build under `LX_TAGS`, the tests of the touched packages and of the `sing-tun` fork, lx-ci; the dry run of the release matrix and the device run of the runbook §1.4 were not done.
 
-The previous one: v1.14.9 + 34 (merge `3adaf962a`, 2026-12-13) — the entry [2026-12-13](HISTORY.md#sync-2026-12-13); shipped in `v1.14.9-lx.56`, the hotfixes 178, 179, 085 and parts 1–2 of 184 were dropped after the release.
+The previous one: v1.14.9 + 34 (merge `3adaf962a`, 2026-12-13) — the entry [2026-12-13](HISTORY.md#sync-2026-12-13); shipped in `v1.14.9-lx.56`, the hotfixes [178](../178-TAILSCALE_CLOSE_NETSTACK_QUEUE_HANG/SPEC.md), [179](../179-TAILSCALE_INBOUND_UDP_IDLE_TIMEOUT/SPEC.md), [085](../085-SOCKS5_UDP_ASSOCIATE_UNSPECIFIED_BIND/SPEC.md) and parts 1–2 of [184](../184-CORE_RESTART_RETAINS_INSTANCE/SPEC.md) were dropped after the release.
 
 What is left:
 
@@ -53,7 +54,7 @@ What is left:
 
 ## 4. Upstream behavior changes in force
 
-What upstream changed and we accepted without our own edit. Details and checks are in the history entries.
+We accepted these upstream changes without an edit of our own. Details and checks are in the history entries.
 
 - **TLS fragmentation** also cuts the second ClientHello after a HelloRetryRequest (1.14.8; [177 §5](HISTORY.md#sync-177)).
 - **UDP/QUIC sniffing** waits for no more than 16 buffers and one shared deadline (1.14.8; [177 §5](HISTORY.md#sync-177)).
@@ -78,7 +79,7 @@ What upstream changed and we accepted without our own edit. Details and checks a
 
 ## 5. FEATURE 004 hotfixes after the last sync
 
-A summary of outcomes for the hotfixes from the entries 166 §7, 169 §7, 171 §7, [177 §7](HISTORY.md#sync-177), [2026-12-13](HISTORY.md#sync-2026-12-13) and [2026-12-19](HISTORY.md#sync-2026-12-19). The source of truth and the removal conditions are the register [FEATURE 004](../../FEATURES/004-HOTFIXES/FEATURE.md).
+A summary of outcomes for the hotfixes from the entries [166 §7](HISTORY.md#sync-166), [169 §7](HISTORY.md#sync-169), [171 §7](HISTORY.md#sync-171), [177 §7](HISTORY.md#sync-177), [2026-12-13](HISTORY.md#sync-2026-12-13) and [2026-12-19](HISTORY.md#sync-2026-12-19). The source of truth and the removal conditions are the register [FEATURE 004](../../FEATURES/004-HOTFIXES/FEATURE.md).
 
 | Hotfix | State |
 |---|---|
@@ -99,13 +100,13 @@ A summary of outcomes for the hotfixes from the entries 166 §7, 169 §7, 171 §
 Files where our delta lies inside upstream code. An auto-merge audit (the set of "+/−" lines of the lx delta before and after the merge) is done for each one that upstream touches.
 
 - `go.mod`, `go.sum` — our `replace` and newer pins.
-- `common/tlsfragment/conn.go` — the SPEC 163 seam in `writeClientHello`.
-- `protocol/group/urltest.go`, `protocol/group/selector.go` — the SPEC 168 modes, the SPEC 054 selection carry-over, `References()`.
-- `dns/transport/conn_pool.go`, `dns/router.go` — the SPEC 139 seams.
-- `route/network.go` — the SPEC 047 gate; `route/route.go` — `lx.sniff_guard`; `route/router.go` — the rule-set watcher (SPEC 159).
-- `protocol/tailscale/taildrop.go` — the SPEC 149 insertions.
+- `common/tlsfragment/conn.go` — the [SPEC 163](../163-TLS_FRAGMENT_ACK_WAIT_HANG/SPEC.md) seam in `writeClientHello`.
+- `protocol/group/urltest.go`, `protocol/group/selector.go` — the [SPEC 168](../019-URLTEST/HISTORY.md#task-168) modes, the [SPEC 054](../019-URLTEST/HISTORY.md#task-054) selection carry-over, `References()`.
+- `dns/transport/conn_pool.go`, `dns/router.go` — the [SPEC 139](../139-CONNECTION_TEST/SPEC.md) seams.
+- `route/network.go` — the [SPEC 047](../047-EARLY_RPC_NIL_ROUTER_CRASH/SPEC.md) gate; `route/route.go` — `lx.sniff_guard`; `route/router.go` — the rule-set watcher ([SPEC 159](../159-LXD_RESOURCE_REPLACE/SPEC.md)).
+- `protocol/tailscale/taildrop.go` — the [SPEC 149](../149-TAILSCALE_LOGIN_TOGGLE/SPEC.md) insertions.
 - `common/tls/reality_server.go`, the `common/tls` clients — the REALITY and uTLS seams.
-- `transport/wireguard/endpoint.go` — upstream's pause handling (`BindUpdate`, `updateNetworkPause`) on top of SPEC 071, 020, 030 and issue #75.
-- `daemon/instance.go` — the SPEC 184 std logger.
-- The `sing-tun` fork: `stack_system.go` (SPEC 040), `redirect_*` (SPEC 173).
-- The other zones and the rules for resolving them — runbook §3.
+- `transport/wireguard/endpoint.go` — upstream's pause handling (`BindUpdate`, `updateNetworkPause`) on top of [SPEC 071](../071-WG_BIND_DIAL_PAUSE_DEADLOCK/SPEC.md), [020](../020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.md), [030](../030-FAST_BOX_SHUTDOWN/SPEC.md) and issue #75.
+- `daemon/instance.go` — the [SPEC 184](../184-CORE_RESTART_RETAINS_INSTANCE/SPEC.md) std logger.
+- The `sing-tun` fork: `stack_system.go` ([SPEC 040](../040-SINGTUN_ACCEPTLOOP_SELFHEAL/SPEC.md)), `redirect_*` ([SPEC 173](../173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.md)).
+- The other zones and the rules for resolving them — [runbook §3](../../../docs-lx/lx-release-runbook.md).

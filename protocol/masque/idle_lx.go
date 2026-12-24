@@ -66,8 +66,11 @@ type idlePacketLx struct {
 
 // newIdleLx returns the sleep of an endpoint, or nil when lx.masque.idle_timeout
 // is off.
-func newIdleLx(ctx context.Context, logger log.ContextLogger, client *masque.Client, onDemand bool) *idleLx {
+func newIdleLx(ctx context.Context, logger log.ContextLogger, client *masque.Client, onDemand bool, override ...*time.Duration) *idleLx {
 	timeout := service.PtrFromContext[option.LXResolved](ctx).MASQUEOrZero().IdleTimeout
+	if len(override) > 0 && override[0] != nil {
+		timeout = *override[0]
+	}
 	if timeout <= 0 {
 		return nil
 	}
@@ -333,11 +336,23 @@ func (i *idleLx) order(keep bool) (handled bool) {
 	return true
 }
 
-// waitReadyLx is waitReady behind the sleep.
-func (c *ClientEndpoint) waitReadyLx(ctx context.Context) error {
-	handled, err := c.idleLx.dial(ctx)
-	if handled {
-		return err
+// waitBegin and waitEnd bracket a dial that waits for a tunnel that is coming
+// up (§15 of the SPEC, G7): like a dial that waits for a wake, it keeps the
+// timer from putting the tunnel to sleep.
+func (i *idleLx) waitBegin() {
+	if i == nil {
+		return
 	}
-	return c.waitReady(ctx)
+	i.access.Lock()
+	i.waiters++
+	i.access.Unlock()
+}
+
+func (i *idleLx) waitEnd() {
+	if i == nil {
+		return
+	}
+	i.access.Lock()
+	i.waiters--
+	i.access.Unlock()
 }

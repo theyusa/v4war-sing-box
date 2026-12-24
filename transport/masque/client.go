@@ -64,8 +64,10 @@ type Client struct {
 	lastError            error
 	stateUpdated         chan struct{}
 	loopDone             chan struct{}
-	lx                   ClientLXOptions // lx: SPEC 060
-	lxTunnel             tunnelStateLx   // lx: SPEC 139
+	lx                   ClientLXOptions   // lx: SPEC 060
+	lxTunnel             tunnelStateLx     // lx: SPEC 139
+	lxReset              connectionResetLx // lx: SPEC 199
+	lxFailures           failuresLx        // lx: SPEC 203
 }
 
 type clientSession struct {
@@ -130,7 +132,9 @@ func (c *Client) loop() {
 	defer close(c.loopDone)
 	backoff := reconnectBackoffInitial
 	for {
-		c.access.Lock()
+		if !c.lockAfterResetLx() { // lx: SPEC 199
+			return
+		}
 		suspended := c.suspended
 		stateUpdated := c.stateUpdated
 		c.restarting = false
@@ -146,7 +150,7 @@ func (c *Client) loop() {
 				return
 			}
 		}
-		established, err := c.connect()
+		established, err := c.connectLx() // lx: SPEC 110
 		if c.ctx.Err() != nil {
 			return
 		}
@@ -154,6 +158,7 @@ func (c *Client) loop() {
 		interrupted := c.suspended || c.restarting
 		if !interrupted {
 			c.lastError = err
+			c.attemptEndedLx(established, err) // lx: SPEC 203, 110
 		}
 		c.notifyStateLocked()
 		stateUpdated = c.stateUpdated
@@ -297,6 +302,7 @@ func (c *Client) Resume() {
 }
 
 func (c *Client) RestartSession() {
+	defer c.holdReconnectLx()() // lx: SPEC 199
 	c.access.Lock()
 	c.restarting = true
 	if c.current != nil {
@@ -345,8 +351,12 @@ func (c *Client) WritePacketBuffers(packetBuffers []*buf.Buffer, forwarded bool)
 			packetBuffer.Release()
 			continue
 		}
+		if current.refuseTooBigLx(packetBuffer) { // lx: SPEC 196
+			continue
+		}
 		routedBuffers = append(routedBuffers, packetBuffer)
 	}
+	current.limitMSSLx(routedBuffers) // lx: SPEC 197
 	err := current.writePackets(routedBuffers)
 	if err != nil {
 		current.cancel(err)

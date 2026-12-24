@@ -6,10 +6,14 @@ package masque
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/netip"
+	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/lxsniffguard"
+	transportHTTP "github.com/sagernet/sing-box/transport/http"
 )
 
 // ClientLXOptions are set by the masque-client endpoint.
@@ -21,12 +25,56 @@ type ClientLXOptions struct {
 	// context; the HTTP/3 leg is guarded at its socket by the dialer
 	// (lxdatagram.Dialer).
 	SniffGuardDial func(ctx context.Context, do func(ctx context.Context) error) error
+	// WidePath tells whether the QUIC connection of the tunnel is known to
+	// carry full-size TCP segments over IPv6 (lx: SPEC 197). While it is false,
+	// limitMSSLx lowers the MSS of the SYNs. Nil: the server has no such rule
+	// and no SYN is changed.
+	WidePath *atomic.Bool
+	// ReceiveQueue is how many received HTTP/3 datagrams wait for the device
+	// (lx: SPEC 110 §14, lx.masque.receive_queue). 0: no queue, as
+	// upstream.
+	ReceiveQueue int
+	// AroundOpen runs one opening of the tunnel (lx: SPEC 204): it calls open
+	// and returns the stream the session gets. Its context ends early when a
+	// network change or a pause cuts the opening; after an error the
+	// connections of the HTTP client are closed. ErrReopenLx is not a failure:
+	// the loop begins the next opening at once. SniffGuardDial runs inside open.
+	AroundOpen func(ctx context.Context, open func(ctx context.Context) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error)
+}
+
+// connectLx is connect with a refused registration named in the error, also when
+// it ends a tunnel that is open (lx: SPEC 110 §15, G13).
+func (c *Client) connectLx() (bool, error) {
+	established, err := c.connect()
+	return established, c.httpClient.RefusalLx(err)
 }
 
 // openTunnelLx opens the tunnel stream, under lx.sniff_guard when the
 // endpoint is covered. The carrier record lets the TLS hook tell which
 // outbound carries the attempt.
 func (c *Client) openTunnelLx(ctx context.Context) (io.ReadWriteCloser, error) {
+	ctx, opened := c.openingLx(ctx) // lx: SPEC 110 §15, G12
+	defer opened()
+	var guardLower func(ctx context.Context, open func(ctx context.Context) error) error
+	if c.lx.SniffGuardDial != nil {
+		guardLower = c.guardLowerLx
+	}
+	ctx = c.httpClient.WithTunnelRaceLx(ctx, http3FallbackTimeoutLx, guardLower) // lx: SPEC 110 §15, G9, G12
+	stream, err := c.openGuardedLx(ctx)
+	if err != nil {
+		c.openFailedLx() // lx: SPEC 203
+	}
+	return stream, err
+}
+
+func (c *Client) openGuardedLx(ctx context.Context) (io.ReadWriteCloser, error) {
+	if c.lx.AroundOpen != nil {
+		return c.openAroundLx(ctx) // lx: SPEC 204
+	}
+	return c.openUnderGuardLx(ctx)
+}
+
+func (c *Client) openUnderGuardLx(ctx context.Context) (io.ReadWriteCloser, error) {
 	if c.lx.SniffGuardDial == nil {
 		return c.httpClient.OpenTunnel(ctx, c.request)
 	}
@@ -35,9 +83,40 @@ func (c *Client) openTunnelLx(ctx context.Context) (io.ReadWriteCloser, error) {
 		ctx, _ = adapter.ContextWithCarrierRecord(ctx)
 		var err error
 		stream, err = c.httpClient.OpenTunnel(ctx, c.request)
+		withdrawAttemptLx(ctx, err)
 		return err
 	})
 	return stream, err
+}
+
+// guardLowerLx runs the HTTP/2 that has started next to a slow HTTP/3 as an
+// attempt of its own (lx: SPEC 110 §15, G12): its fast error is retried while
+// HTTP/3 is still running.
+func (c *Client) guardLowerLx(ctx context.Context, open func(ctx context.Context) error) error {
+	return c.lx.SniffGuardDial(ctx, func(ctx context.Context) error {
+		ctx, _ = adapter.ContextWithCarrierRecord(ctx)
+		err := open(ctx)
+		withdrawAttemptLx(ctx, err)
+		return err
+	})
+}
+
+// withdrawAttemptLx drops the attempt of the guard that was cancelled by the
+// victory of HTTP/3 or by a network change, and the one WARP has answered with a
+// refusal of the registration (lx: SPEC 110 §15, G13): that is no outcome of the
+// path.
+func withdrawAttemptLx(ctx context.Context, err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, transportHTTP.ErrRegistrationRefusedLx) {
+		lxsniffguard.AttemptFromContext(ctx).Withdraw()
+		return
+	}
+	switch context.Cause(ctx) {
+	case transportHTTP.ErrTunnelRaceLostLx, errNetworkChangedLx:
+		lxsniffguard.AttemptFromContext(ctx).Withdraw()
+	}
 }
 
 // StaticAddressesLx returns the tunnel addresses the config sets (`address`).

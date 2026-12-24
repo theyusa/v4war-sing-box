@@ -7,14 +7,69 @@
 | Field | Value |
 |------|----------|
 | Type | R (refactor) — moving MASQUE from our own implementation to the upstream one with a thin layer for Cloudflare WARP |
-| Status | I (implemented) — 2026-11-05, branch `lx-1.15`. WARP is set on `masque-client` with the short form `profile: cloudflare` or with upstream keys in full (§13); the short form expands into the upstream keys at load. The `lx.sniff_guard` and SPEC 161 seams stay in the code. Not verified live: the short form, `on_demand` against the idle timer, battery, the config generator in LxBox and the launcher |
-| Resumption condition | Upstream released 1.15.0 (or a beta with a frozen `transport/masque`, `transport/http` API), or the owner decided to go earlier |
+| Status | I (implemented) — 2026-11-05, branch `lx-1.15`. WARP is set on `masque-client` with the short form `profile: cloudflare` or with upstream keys in full (§13); the short form expands into the upstream keys at load. The `lx.sniff_guard` and [SPEC 161](../161-HTTP_CONNECT_OUTAGE_LEAK/SPEC.md) seams stay in the code. Not verified live: the short form, `on_demand` against the idle timer, battery, the config generator in LxBox and the launcher |
 | Upstream snapshot | `upstream/testing` = `e85872e91` (`v1.15.0-alpha.9` + 2, 2026-09-28). The branch is re-pushed with force-push: the line numbers below are valid for this commit |
 | Our code snapshot | `lx` = `1f08c056c` (`v1.14.2-lx.8`) |
 | Sources | [107](../107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.md) — the comparison and the defect register; [108](../108-MASQUE_UNBOUNDED_WAITS/SPEC.md) — three fixed hangs; [021](../021-MASQUE_CONNECT_IP_OUTBOUND/SPEC.md), [062](../062-MASQUE_CONFIG_SCHEMA/HISTORY.md#task-062), [074](../074-MASQUE_VHTTP_AUTO/SPEC.md) — our implementation |
 
-This document is a design record. There is no code behind it. Everything about how WARP behaves against
-the upstream client was not checked on the wire and is marked as an assumption.
+What is in force: §13 (a WARP node), §14 (the receive queue), §15 (waiting for the tunnel) and [ALGORITHM.md](ALGORITHM.md) (sleep by idle time,
+`lx.masque.idle_timeout`). The code is in `lx-1.15`: `option/masque_client_lx.go`, `protocol/masque/`
+and `transport/masque/` (`*_lx.go`), `transport/http/*_lx.go`. §2–§11 are the design record of
+2026-09-28, made before the code: "ours" there is the `masque` outbound of the 1.14 line, removed on
+1.15, and the statements about WARP are assumptions of that date. §12 is the result of the first
+pass, it closes most of them.
+
+## Contents
+
+- [1. State of decisions](#1-state-of-decisions)
+- [2. Upstream logic](#2-upstream-logic)
+  - [2.1 Assembly](#21-assembly)
+  - [2.2 Lifecycle](#22-lifecycle)
+  - [2.3 Opening the tunnel](#23-opening-the-tunnel)
+  - [2.4 Session](#24-session)
+  - [2.5 Packets](#25-packets)
+  - [2.6 Stack](#26-stack)
+- [3. Our logic](#3-our-logic)
+  - [3.1 Assembly](#31-assembly)
+  - [3.2 Lifecycle](#32-lifecycle)
+  - [3.3 Opening the tunnel](#33-opening-the-tunnel)
+  - [3.4 Session and packets](#34-session-and-packets)
+- [4. Mapping](#4-mapping)
+- [5. Configs](#5-configs)
+  - [5.1 Ours, today](#51-ours-today)
+  - [5.2 Upstream, your own server per the RFC](#52-upstream-your-own-server-per-the-rfc)
+  - [5.3 Target for WARP (proposal)](#53-target-for-warp-proposal)
+  - [5.4 Key mapping](#54-key-mapping)
+- [6. Seams](#6-seams)
+  - [S1. Protocol token](#s1-protocol-token)
+  - [S2. Static address](#s2-static-address)
+  - [S3. Plain CONNECT on HTTP/2](#s3-plain-connect-on-http2)
+  - [S4. Fallback on silence after the QUIC handshake](#s4-fallback-on-silence-after-the-quic-handshake)
+  - [S5. The 0x276 setting](#s5-the-0x276-setting)
+  - [S6. Placement of the keys](#s6-placement-of-the-keys)
+  - [Summary](#summary)
+- [7. Features and bottlenecks](#7-features-and-bottlenecks)
+  - [7.1 WARP features](#71-warp-features)
+  - [7.2 Features of the upstream implementation](#72-features-of-the-upstream-implementation)
+  - [7.3 Sleep: a timer against reference counting](#73-sleep-a-timer-against-reference-counting)
+  - [7.4 Bottlenecks common to both](#74-bottlenecks-common-to-both)
+  - [7.5 What changes for the user](#75-what-changes-for-the-user)
+- [8. Test program and methodology](#8-test-program-and-methodology)
+  - [8.1 Goal](#81-goal)
+  - [8.2 Subjects](#82-subjects)
+  - [8.3 Stands](#83-stands)
+  - [8.4 Operability check](#84-operability-check)
+  - [8.5 Stages](#85-stages)
+  - [8.6 Criteria](#86-criteria)
+  - [8.7 Order of recording results](#87-order-of-recording-results)
+  - [8.8 What can be done before 1.15 is released](#88-what-can-be-done-before-115-is-released)
+- [9. Order of work on resumption](#9-order-of-work-on-resumption)
+- [10. Open questions](#10-open-questions)
+- [11. Boundaries](#11-boundaries)
+- [12. Results of the first pass (2026-11-05, `lx-1.15`)](#12-results-of-the-first-pass-2026-11-05-lx-115)
+- [13. WARP: the short form and the upstream keys (`lx-1.15`)](#13-warp-the-short-form-and-the-upstream-keys-lx-115)
+- [14. The HTTP/3 receive queue: `lx.masque.receive_queue`](#14-the-http3-receive-queue-lxmasquereceive_queue)
+- [15. Waiting for the tunnel](#15-waiting-for-the-tunnel)
 
 ## 1. State of decisions
 
@@ -25,18 +80,18 @@ the upstream client was not checked on the wire and is marked as an assumption.
 | Keep our own `masque` type and our own config keys | Not required. The owner's decision 2026-09-28: the config mapping in LxBox and the launcher changes easily, key compatibility is not a constraint |
 | What stays ours | For WARP, the short form only: three keys that expand into upstream `masque-client` keys before the start, with no seams in the transport (§13). The seams of §6 and §12 describe the state before 2026-12-13 |
 | How many keys we add | Three: `profile`, `private_key`, `public_key` (§13). `address` is an upstream key |
-| When | After 1.15 stabilizes. The seams lie in files that upstream edits every week |
+| When | Done on `lx-1.15` from 2026-11-05; the 1.14 line keeps the `masque` outbound |
 
 ## 2. Upstream logic
 
-The type is the **endpoint** `masque-client` (and the paired `masque-server`). One endpoint holds one tunnel.
+The type is the endpoint `masque-client` (and the paired `masque-server`). One endpoint holds one tunnel.
 
 ### 2.1 Assembly
 
 `protocol/masque/client.go`, `NewClientEndpoint`:
 
 1. HTTP version choice: `version` 0 means 3; in a build without QUIC the default quietly becomes 2.
-2. Default keepalive is 10 s. QUIC `InitialPacketSize` = `mtu + 51`, that is 1331 at `mtu` 1280.
+2. Default keepalive is 10 s. QUIC `InitialPacketSize` = `mtu + 51`, that is 1331 at the upstream default `mtu` 1280 and 1351 at 1300, the default of `profile: cloudflare` (§13).
 3. A dialer with `ResolverOnDetour`; `authority` is taken from the `Host` header, otherwise from the server address
    (port 443 is omitted).
 4. The shared HTTP client `transport/http` with the `tls` block as is.
@@ -89,7 +144,7 @@ Marks:
 6. `ADDRESS_REQUEST` from the server → a refusal (an assignment with an unspecified address).
 7. Unknown capsule types are skipped.
 
-**Readiness comes only after step 4.** Before it outgoing packets are dropped silently.
+Readiness comes only after step 4. Before it outgoing packets are dropped silently.
 
 ### 2.5 Packets
 
@@ -109,7 +164,7 @@ gVisor is not used in 1.15.
 
 ## 3. Our logic
 
-The type is the **outbound** `masque`. Implementation: `protocol/masque/outbound.go`, `transport/masque/`.
+The type is the outbound `masque`. Implementation: `protocol/masque/outbound.go`, `transport/masque/`.
 
 ### 3.1 Assembly
 
@@ -122,7 +177,7 @@ The type is the **outbound** `masque`. Implementation: `protocol/masque/outbound
    automatic one when dialing through a `detour`.
 4. QUIC: `InitialPacketSize` 1242, keepalive 30 s, datagrams enabled. The obsolete
    setting `SETTINGS_H3_DATAGRAM_00` (0x276) is advertised.
-5. `UDPFragmentDefault = true`: the outer socket is allowed to fragment (028).
+5. `UDPFragmentDefault = true`: the outer socket is allowed to fragment ([028](../028-NESTED_TUNNEL_UDP_FRAGMENT/SPEC.md)).
 
 ### 3.2 Lifecycle
 
@@ -140,10 +195,10 @@ The type is the **outbound** `masque`. Implementation: `protocol/masque/outbound
 | `vhttp` | Behavior |
 |---|---|
 | `h3` | QUIC → wait for SETTINGS → Extended CONNECT with `:protocol` = `cf-connect-ip` → a 2xx response → announce the default route |
-| `h2` | TCP + TLS → HTTP/2 by hand on `Framer`: preamble, SETTINGS, a **plain** CONNECT (`:method`, `:authority`) with the headers `cf-connect-proto: cf-connect-ip`, `pq-enabled: false`, `capsule-protocol: ?1`, an empty `user-agent` |
-| `auto` (default) | h3 in a separate goroutine; after 3 s from the opened UDP socket, or on an early error — h2. The winner is remembered. A failure of the remembered h2 resets the memory and tries h3 in the same attempt (108) |
+| `h2` | TCP + TLS → HTTP/2 by hand on `Framer`: preamble, SETTINGS, a plain CONNECT (`:method`, `:authority`) with the headers `cf-connect-proto: cf-connect-ip`, `pq-enabled: false`, `capsule-protocol: ?1`, an empty `user-agent` |
+| `auto` (default) | h3 in a separate goroutine; after 3 s from the opened UDP socket, or on an early error — h2. The winner is remembered. A failure of the remembered h2 resets the memory and tries h3 in the same attempt ([108](../108-MASQUE_UNBOUNDED_WAITS/SPEC.md)) |
 
-Difference from upstream: the reason to leave h3 is **any** outcome, including server silence after a
+Difference from upstream: the reason to leave h3 is any outcome, including server silence after a
 successful QUIC handshake.
 
 ### 3.4 Session and packets
@@ -307,7 +362,7 @@ base64 -d <<< "$PUBLIC_KEY" | openssl dgst -sha256 -binary | base64
 | `idle_timeout`, `lx.masque.idle_timeout` | `on_demand` | A different mechanism, see §7.3 |
 | `keep_alive_period` | `keep_alive_period` | Upstream default is 10 s against our 30 s |
 | `network_list` | — | No such key; the same is done with routing rules |
-| `sni`, `skip_cert_verify`, `fragment*`, `network` | — | Aliases of the old schema (062) go away |
+| `sni`, `skip_cert_verify`, `fragment*`, `network` | — | Aliases of the old schema ([062](../062-MASQUE_CONFIG_SCHEMA/HISTORY.md#task-062)) go away |
 | `udp_fragment`, `detour` and the other dial fields | the same | |
 
 ## 6. Seams
@@ -428,8 +483,9 @@ In total 43–89 lines in five upstream files against ~4.5 thousand lines of our
 | Device pause | not taken into account | puts to sleep |
 
 For a lone WARP as the default node `on_demand` will never put the tunnel to sleep, except on a device
-pause. The battery difference is unknown, a measurement is needed (stage P7). If the measurement shows a loss, the
-idle timer comes back as a separate layer on top of `Suspend`/`Resume`.
+pause. That is why the 1.15 line has the idle timer again, as a separate layer on top of `Suspend`/`Resume`: the key
+`lx.masque.idle_timeout`, off by default, the rules are in [ALGORITHM.md](ALGORITHM.md) (approved by the owner on
+2026-12-19), the code is `protocol/masque/idle_lx.go`. The battery difference has not been measured (stage P7).
 
 ### 7.4 Bottlenecks common to both
 
@@ -502,7 +558,7 @@ A sign of success is `warp=on` and a Cloudflare address in `ip=`. Additionally: 
 | Stage | What we do | What we record | What further work depends on |
 |---|---|---|---|
 | **P0. Wire reference** | O on ST2, bring the tunnel up over h3 and over h2 | The decrypted exchange: request headers, response code, the server's SETTINGS, which capsules and in what order WARP sends, the size of the first packet | Gives the sample that the U builds are compared with |
-| **P1. Upstream unchanged** | U0 on ST2, config 5.3 without `profile` and `address` | Whether CONNECT got through, the response code, whether `ADDRESS_ASSIGN` arrived and with what address, the reaction to `ADDRESS_REQUEST`, the `assigned` line in the log | **Whether S2 and S5 are needed; whether a seam for the response code is needed** |
+| **P1. Upstream unchanged** | U0 on ST2, config 5.3 without `profile` and `address` | Whether CONNECT got through, the response code, whether `ADDRESS_ASSIGN` arrived and with what address, the reaction to `ADDRESS_REQUEST`, the `assigned` line in the log | Whether S2 and S5 are needed; whether a seam for the response code is needed |
 | **P2. Seams one by one** | U1…U5 on ST1, h3 | After which seam `warp=on` appears | The minimal set of seams for h3 |
 | **P3. HTTP/2** | `version: 2`, with S3 and without | The request shape on the wire against the P0 reference; whether the client goes to h1; whether the standard client holds a bidirectional stream on a plain CONNECT | Whether S3 is feasible on the standard client or h2 will have to be run by hand |
 | **P4. Fallback** | ST3, `version: 3`, with S4 and without | Time from dial to `warp=on`; what is in the log; the return to h3 after the hop is removed | The wait period in S4 |
@@ -535,8 +591,8 @@ positive one.
 
 ### 8.8 What can be done before 1.15 is released
 
-P0 and P1. They need no change of ours in upstream code and answer the main question:
-do we add one key or two, and is there a mismatch that cannot be seen from the code. The result does not
+P0 and P1. They need no change of ours in upstream code and show
+whether we add one key or two and whether there is a mismatch that cannot be seen from the code. The result does not
 go stale from a re-push of `testing` as long as upstream has not changed the capsule exchange.
 
 ## 9. Order of work on resumption
@@ -570,9 +626,9 @@ go stale from a re-push of `testing` as long as upstream has not changed the cap
 ## 11. Boundaries
 
 - The server side (`masque-server`) is taken from upstream with no seams; a WARP profile is not needed on the server.
-- Defects of the upstream implementation that do not hinder WARP (U1, U2, U5 from 107) are not fixed: contributing to upstream
+- Defects of the upstream implementation that do not hinder WARP (U1, U2, U5 from [107](../107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.md)) are not fixed: contributing to upstream
   is impossible, and keeping changes for them costs more than the defects.
-- The open defects of our implementation (107 §6, except those fixed in 108) are not fixed: they go away together
+- The open defects of our implementation ([107 §6](../107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.md), except those fixed in [108](../108-MASQUE_UNBOUNDED_WAITS/SPEC.md)) are not fixed: they go away together
   with the code.
 - Upstream's CONNECT-UDP and HTTP proxy are not part of this task.
 
@@ -581,7 +637,8 @@ go stale from a re-push of `testing` as long as upstream has not changed the cap
 > This section is the record of the first pass. The seams of the `cloudflare` profile it lists
 > (among them S8, the HTTP/1.1 ban at run time with `ErrTunnelHTTP1Refused`) left the code when
 > upstream `v1.15.0-beta.1` brought keys for everything WARP needs. The current state is §13: of S8
-> only the load error of the short form with `version: 1` remains.
+> only the load error of the short form with `version: 1` remains. The idle timer, absent in this
+> pass, is there since 2026-12-19 ([ALGORITHM.md](ALGORITHM.md)).
 
 Stand: NanoPi (OpenWrt 25.12, arm64), core `lx-1.15`, a new WARP registration (MASQUE), check
 `curl -x socks5h://… https://www.cloudflare.com/cdn-cgi/trace`.
@@ -597,9 +654,9 @@ Stand: NanoPi (OpenWrt 25.12, arm64), core `lx-1.15`, a new WARP registration (M
 
 Closed questions of §10: 1 and 2 (WARP does not send `ADDRESS_ASSIGN`; it does not answer `ADDRESS_REQUEST` — without
 `address` readiness never comes), 3 (a long-lived self-signed client certificate, 365 days,
-is accepted), 5 (response code 200), 6 (`:path` and User-Agent do not matter), 8 (1331 passes on the stand).
-Open: 4 (is the 0x276 setting needed — it is set, not measured separately), 7 (closed positively:
-the standard `x/net/http2` client runs a plain CONNECT bidirectionally), 9, 10, 11.
+is accepted), 5 (response code 200), 6 (`:path` and User-Agent do not matter), 7 (the standard
+`x/net/http2` client runs a plain CONNECT bidirectionally), 8 (1331 passes on the stand).
+Open: 4 (is the 0x276 setting needed — it is set, not measured separately), 9, 10, 11.
 
 What is implemented against the §6 plan:
 
@@ -611,8 +668,8 @@ What is implemented against the §6 plan:
 | S4 fallback on silence | done, budget 3 s; checked by a unit test, not reproduced live | `tunnel_lx.go` `openTunnelHTTP3`; one line in `tunnel_client.go` |
 | S5 the 0x276 setting | done | one line in `client_h3.go` |
 | S6 keys | done: `profile`, `address` | `option/masque_lx.go`, one line in `option/masque.go` |
-| **S7 raw capsules on the stream** (not in the plan) | done | `client_lx.go` `prependContextID`/`readContextID`; three lines in `session.go`, one in `client.go` |
-| **S8 HTTP/1.1 ban** (not in the plan) | done | `tunnel_lx.go` `NoHTTP1`, `ErrTunnelHTTP1Refused`; a block in `openTunnelHTTP1AndClose` (`tunnel_client.go`); the `version: 1` check in `warp_lx.go` |
+| S7 raw capsules on the stream (not in the plan) | done | `client_lx.go` `prependContextID`/`readContextID`; three lines in `session.go`, one in `client.go` |
+| S8 HTTP/1.1 ban (not in the plan) | done | `tunnel_lx.go` `NoHTTP1`, `ErrTunnelHTTP1Refused`; a block in `openTunnelHTTP1AndClose` (`tunnel_client.go`); the `version: 1` check in `warp_lx.go` |
 
 Changes in upstream files: `transport/http/client.go` (3 lines), `client_h3.go` (1),
 `tunnel_client.go` (2 and the S8 block), `transport/masque/client.go` (6), `session.go` (3), `option/masque.go` (1),
@@ -624,7 +681,7 @@ ALPN `http/1.1` instead of `h2`; h2 failed with the reason "the server does not 
 path is closed for the profile by seam S3: the request on h2 goes as a plain CONNECT without `:protocol`, the check of
 `SETTINGS_ENABLE_CONNECT_PROTOCOL` in `x/net/http2` does not fire, and any other h2 error
 is returned as is. The first two remained, and on them WARP answered `404` — the log showed the h1 status,
-and the cause (h3 is silent, h2 is not negotiated) was lost. Now `version: 1` with the profile is a config error
+and the cause (h3 is silent, h2 is not negotiated) was lost. With the seam `version: 1` with the profile is a config error
 "masque profile cloudflare has no HTTP/1.1 tunnel: use version 3 or 2", and a descent to h1 at run time
 ends with the error `ErrTunnelHTTP1Refused` without a request to the server. Without the profile the upstream
 behavior does not change. Tests: `TestOpenTunnelNoHTTP1`, `TestApplyLXProfileCloudflareRejectsHTTP1`.
@@ -646,11 +703,11 @@ at the start of `NewClientEndpoint`):
 the WARP `:path` does not matter (§12, question 6). The profile does not enable `on_demand`: the key is a boolean, an explicit `false`
 cannot be told apart from its absence.
 
-**`masque-client` has no idle timer (the owner's decision 2026-11-13).** In the apps it was
+**`masque-client` had no idle timer from 2026-11-13 to 2026-12-19 (the owner's decision).** In the apps it was
 off by default, there is no measurement of a gain, hysteria2 and tuic behave the same; the case "many
-nodes, one works" is covered by `on_demand`. Since 2026-11-26 `lx.masque.idle_timeout` is accepted
-again — for the returned `masque` outbound (below), it has no effect on `masque-client`.
-Bring the timer back as a layer over `Suspend`/`Resume` — if a battery measurement shows a loss (§7.3).
+nodes, one works" is covered by `on_demand`. `lx.masque.idle_timeout` was accepted again on 2026-11-26
+for the `masque` outbound, which is removed since (below). Now the timer is back as a layer over
+`Suspend`/`Resume`, and the key acts on every `masque-client` ([ALGORITHM.md](ALGORITHM.md)); the battery is not measured (§7.3).
 
 **The read deadline for quic-go (SPEC 146) is carried over.** The upstream h3 path hands the conn from the dialer to
 `qtls.DialEarly`; when a one-shot transport fails, quic-go sets a read deadline and waits for the read
@@ -693,7 +750,7 @@ opens a tunnel was not found; S8 stays.
 
 **Truncation and decoy on `masque-client` (2026-11-12).** The endpoint's UDP dialer is wrapped in
 `lxdatagram.Dialer` — one line in `protocol/masque/client.go`: reading long datagrams is
-truncated as in the kernel (SPEC 150), on h3 `lx.sniff_guard` (SPEC 060; before lx.34 — `lx.quic_sniff_decoy`) works with the type
+truncated as in the kernel ([SPEC 150](../150-QUIC_DETOUR_OVERSIZE_DATAGRAM/SPEC.md)), on h3 `lx.sniff_guard` ([SPEC 060](../060-TLS_FRAGMENT_AUTO_ON_DETOUR/SPEC.md); before lx.34 — `lx.quic_sniff_decoy`) works with the type
 `masque-client` in `outbound_type` (it is also the default on the 1.15 line instead of `masque`). The failure of an attempt is
 detected indirectly, by the conn lifetime (as in hysteria2), because the QUIC handshake runs
 inside the upstream client. Stand: `mode: all`, `send: retry` — `warp=on`; `send: always` without
@@ -701,12 +758,11 @@ a relay — CONNECT without an answer. A control on core 1.14 (the `masque` outb
 the same key) gave the same: the QUIC handshake passes, there is no answer to CONNECT. The cause — WARP or the stand's uplink —
 was not separated; through a relay on the 1.15 line the decoy was not checked.
 
-Since 2026-11-26 the `masque` outbound of the 1.14 line lives on `lx-1.15` next to `masque-client` (the owner's
-decision: "add our masque so that it sits next to masque-client"), in the same Go packages. The WireGuard 1.15 stack
-device hands packets only to its own peers, so the outbound runs on the upstream
-`transport/device` through the adapter `protocol/masque/device_lx.go`, without GRO. The 1.15 core accepts launcher and LxBox configs with
-`masque` nodes without a mapping change. From 2026-11-05 to 2026-11-26 the type returned
-an explanatory error (`include/masque_removed_lx.go`, removed).
+The `masque` outbound of the 1.14 line is removed from `lx-1.15` (the owner's decision 2026-12-21: "delete, not
+carry over; the cores after 1.15 must not understand the old outbound"). From 2026-11-26 it lived there next to
+`masque-client`. A config with a node of type `masque` does not load: `unknown outbound type: masque`. There is no
+rewrite of the old node into `masque-client`; a WARP node on the 1.15 line is written as a `masque-client` endpoint
+(§13). The config generators of LxBox and the launcher have to emit `masque-client` for a 1.15 core.
 
 ## 13. WARP: the short form and the upstream keys (`lx-1.15`)
 
@@ -720,8 +776,7 @@ configs"; secrets omitted):
   "profile": "cloudflare",
   "private_key": "<registration key>",
   "public_key": "<WARP server key>",
-  "address": ["172.16.0.2/32", "<registration IPv6>/128"],
-  "mtu": 1280
+  "address": ["172.16.0.2/32", "<registration IPv6>/128"]
 }
 ```
 
@@ -730,8 +785,8 @@ key, the same as for the `masque` outbound. Rules:
 
 1. `profile` takes `cloudflare`. No key — no profile, the behavior is upstream's; any other value
    is a load error.
-2. The profile fills in the keys of the table below. It does not touch the HTTP version and the MTU:
-   upstream's defaults apply.
+2. The profile fills in the keys of the table below. It does not touch the HTTP version:
+   upstream's default applies.
 3. A key written in the config wins; the profile fills in only what is not set, `headers` — each
    header on its own, whatever the case of its name. `tls.enabled` is always turned on.
 4. Load errors: `profile` without `private_key`, `public_key` or `address` (WARP assigns the
@@ -747,6 +802,7 @@ key, the same as for the `masque` outbound. Rules:
 | `protocol` | `cf-connect-ip` |
 | `capsule_include_context_id` | `false` |
 | `http2_connect_mode` | `plain` |
+| `mtu` | `1300`, on h3 and h2 (the owner's decision 2026-12-22, [196](../196-MASQUE_H3_MTU_LIMIT/SPEC.md#ipv6-through-warp-only-whole-packets)). Without the profile upstream's 1280 stays |
 | `keep_alive_period` | `30s`, on h3 and h2 (the owner's decision 2026-12-20: the `masque` outbound runs with it on the clients). Without the profile upstream's 10 s stay |
 | `headers` | `Host: cloudflareaccess.com`, `Cf-Connect-Proto: cf-connect-ip`, `Pq-Enabled: false` |
 | `tls.enabled` | `true` |
@@ -790,7 +846,7 @@ above and compares it with this sample, in both languages. Secrets omitted:
   "http2_connect_mode": "plain",
   "keep_alive_period": "30s",
   "address": ["172.16.0.2/32", "<registration IPv6>/128"],
-  "mtu": 1280
+  "mtu": 1300
 }
 ```
 
@@ -812,7 +868,217 @@ Findings: WARP does not need the 0x276 setting (S5); the upstream fallback to h2
 timeout (30 s), which the S4 budget did not cover. The upstream client does not log the HTTP version
 the tunnel came up on or whether it fell back.
 
-What is left: a live WARP run of the short form; the config generator in LxBox and the launcher on the keys above; removing the `masque`
-outbound from the 1.15 line once LxBox on that line is out (the `lx.masque.idle_timeout` idle timer
-and the auto mode's memory of the working version, SPEC 121, go with it); a battery measurement of
+What is left: a live WARP run of the short form; the config generator in LxBox and the launcher on the keys above; a battery measurement of
 `on_demand` against the idle timer (§7.3).
+
+## 14. The HTTP/3 receive queue: `lx.masque.receive_queue`
+
+Upstream's `loopDatagram` takes a datagram from quic-go and writes the packet to the device itself,
+with a `tun` inbound one system call per packet. A burst comes faster; quic-go keeps 32 datagrams per
+stream and drops the rest, and TCP inside the tunnel sends them again. The queue is ours, on the client
+side; quic-go is not forked. The journal with the measurements is [HISTORY.md](HISTORY.md).
+
+The key is `lx.masque.receive_queue` in the root `lx` block
+([098](../098-LX_ROOT_CONFIG_BLOCK/SPEC.md#22-lxmasque--masque-client-endpoints)): an integer from 0 to 1024,
+the number of datagrams, one for every `masque-client` endpoint. A node has no key: memory is a property of the
+device. `512` is recommended (the owner's decision 2026-12-22).
+
+Rules:
+
+1. No key, or `0`: no queue. `run` starts upstream's `loopDatagram` on the stream, one goroutine, 32
+   places inside quic-go.
+2. With 1–1024 one goroutine only moves datagrams from quic-go into the queue, the second runs the same
+   `loopDatagram` over it: context ID, buffer, `handlePacket`. The order is kept.
+3. The queue is full: the new datagram is dropped, the taking goes on, the session lives.
+4. The session is over (sleep, network change, close, a write error, the end of the stream): `run` returns
+   after both goroutines have ended. A `handlePacket` already in progress is waited for, as without the queue; the rest of
+   the queue is not delivered. The error of `ReceiveDatagram` cancels the session at once, so
+   datagrams still queued at that moment are lost.
+5. Only HTTP/3 datagrams. Capsules, HTTP/2 and sending do not change. `masque-server` shares the
+   session code and keeps upstream's loop whatever the key: there is a session per client there, and the memory was
+   agreed for a client node.
+6. A number out of range is the load error `lx.masque.receive_queue must be between 0 and 1024`; a value that is
+   not an integer fails with the key's name. `0` is dropped from the canonical form, like an absent key.
+
+Memory. The empty queue is 24 bytes per place, allocated when a tunnel opens over HTTP/3 and released with
+the session: measured with the allocator's rounding, 13.7 KB for 512 and 27.4 KB for 1024, plus the stack of the second goroutine. A sleeping node and a tunnel over HTTP/2
+have no queue. A waiting datagram takes 1408 bytes with `mtu` 1300: a full queue of 512 is
+735 KB, of 1024 1.47 MB (measured). The queue passes on the slice that quic-go has allocated: no copy and no allocation per packet.
+
+What 512 gives, NanoPi (4 × Cortex-A55), live WARP, `tun`, IPv4, `mtu` 1280, medians: 20 MB — 10.4 MB/s against 9.0
+(HTTP/2 — 10.4), four connections — 9.0 against 6.9, 1 MB — 0.56 s against 0.60. Ping during a download: median 47 ms
+against 42, p90 64 against 47. Through `mixed` one 20 MB download does not change (9.2 against 9.1), four
+connections — 12.1 against 9.7. The measurement was made with a trial build of the same scheme, not with this code.
+
+Code: `transport/masque/client_datagram_queue_lx.go`, one `// lx:` line in `session.go` (`run`); the key — `option/lx.go`,
+`protocol/masque/client_lx.go`. Tests: `client_datagram_queue_lx_test.go`, `TestLXMASQUEReceiveQueue`,
+`TestReceiveQueueKeyReachesClient`.
+
+Not verified: IPv6; this code on live WARP; ten loaded nodes at once and iOS (memory is calculated); a fast processor.
+
+## 15. Waiting for the tunnel
+
+The `masque-client` endpoint brings its tunnel up in the background: at start, after a network change and after a
+drop. Without `on_demand` upstream's code refuses a connection at once meanwhile, with `endpoint is not ready yet`.
+The fork's `masque` outbound, removed in `1.15.0-lx.1-rc.9`, held the connection until the tunnel was up. The rules
+below bring the wait back. The log with the measurements is [HISTORY.md](HISTORY.md).
+
+- **G1.** The rules apply to `masque-client` without `on_demand`. An endpoint with `on_demand` behaves as
+  upstream's: a use lifts the pause and waits for the tunnel.
+- **G2.** A connection or a packet connection through an endpoint whose tunnel is ready goes on at once.
+- **G3.** The tunnel is coming up — an attempt to connect is running, or a session is open and not ready yet, or a
+  session cancelled by a network change is being replaced: the connection waits for the tunnel, at most 15 s
+  (`C.TCPTimeout`, the bound of `on_demand` and of the wake from sleep). Ready — it goes on. The bound has passed —
+  `endpoint is not ready yet`. The deadline of the connection itself came first — its error.
+- **G4.** An attempt has failed and the next one has not begun: a refusal at once, `endpoint is not ready yet:
+  <error of the attempt>`. A connection that waited for that attempt gets the same refusal when it fails. The pauses
+  between attempts are upstream's, 1 s … 1 min. The exception is G10.
+- **G5.** A refusal at once, as upstream's: before the PostStart stage (the connect loop is not started, and the
+  start of the core would wait for itself) and for a tunnel paused by an order of the reference manager.
+- **G6.** A delay measurement (`urltest.URLTest`: the automatic group, a manual measurement, the `tools` commands)
+  does not wait: with a tunnel that is not ready it is refused at once. A measurement counts the time from the
+  start of the connection, and the wait for the tunnel would end up in the record. For "not ready" the automatic
+  group has its rechecks after 5, 15 and 30 s
+  ([ALGORITHM 019](../019-URLTEST/ALGORITHM.md), K1–K6); their sign is the same state method of
+  the node, and it answers "not ready" for as long as the tunnel is not ready.
+- **G7.** The idle sleep comes first: a tunnel that sleeps or is waking up is led by the rules R4–R6 of
+  [ALGORITHM.md](ALGORITHM.md). While a connection waits by G3, the sleep timer does not put the tunnel to sleep.
+- **G8.** Closing the endpoint ends the wait.
+- **G9.** The opening of the tunnel waits 3 s for HTTP/3 before it starts HTTP/2 — the value of the fork's `masque`
+  outbound ([074](../074-MASQUE_VHTTP_AUTO/SPEC.md)). Upstream's is 5 s (`C.TCPConnectTimeout`); the other HTTP
+  clients of the core stay on 5 s. There is no key in the config. What happens to HTTP/3 after the 3 s is G12.
+
+- **G10.** A working session dropped with an error: the first pause before the retry (1 s) is waited through, as by
+  G3. The first one only: once the retry has failed, the refusal at once of G4 is back.
+- **G11.** The wait for HTTP/3 (G9) covers the whole opening of the tunnel: the QUIC handshake, SETTINGS and the
+  answer to CONNECT. When it ends without an answer, it is an ordinary HTTP/3 failure: the client remembers it and
+  goes to HTTP/2, and the connection that did not make it within the wait takes no new streams and closes with its
+  last one. It need not be a silent one: when SETTINGS come at the very end of the wait, no time is left for the
+  answer, and a healthy connection is retired. An answer that has been read is accepted. A cancel by the caller does
+  not retire the connection. Upstream's wait ends
+  once the stream is open, and the answer is waited for during the whole attempt, 15 s, with no fallback. The rule
+  is in force where the fallback to HTTP/2 is allowed, for the other HTTP clients that open a tunnel too, with their
+  wait of 5 s; without a fallback and for a plain CONNECT nothing changes. The rule is about silence; what WARP
+  answers within the wait is G13. The price: when the answer takes longer
+  than the wait, the tunnel goes to HTTP/2. In `masque-client` the end of the 3 s does not end HTTP/3 (G12): there
+  its wait is the whole attempt, and the connection is retired when HTTP/3 has lost or the attempt has ended.
+- **G12.** The two versions race. The rule is in force for the opening of the tunnel of `masque-client` while the
+  fallback is allowed and HTTP/3 is tried at all: it is not remembered as failed or unsupported.
+  - **Start.** HTTP/3 starts alone. It has answered within the 3 s of G9 — the tunnel is over HTTP/3, and HTTP/2 is
+    not started: no TCP connection is opened. It has failed within them — HTTP/2 starts at once and alone, as before
+    (for WARP — by G13).
+    The 3 s have passed with neither — HTTP/2 starts next to it, HTTP/3 goes on. HTTP/2 here is everything the
+    client does below HTTP/3, with its own fallback to HTTP/1.1.
+  - **How long HTTP/3 lives.** Until its answer, its own failure, the victory of HTTP/2 or the end of the attempt,
+    whichever is first. Its own failure includes the bounds of QUIC: 5 s without a packet from the server during the
+    handshake and 10 s for the whole handshake. A failed HTTP/3 is not started again in the same attempt.
+  - **Winner.** The version that has got a positive answer to its tunnel request first. A failure of one version
+    after the 3 s does not end the attempt while the other one is running, unless it is a refused registration
+    (G13). Both have failed — the attempt fails at once with the error of HTTP/2.
+  - **Loser.** It is cancelled at once, and the tunnel does not wait for it. Its request stream is closed, and so is
+    the connection the opening had: a QUIC connection as in G11 (no new streams, closes with its last one), a TCP
+    connection in any stage. An answer that comes in the same moment is closed the same way.
+  - **Bound.** One for both, the 15 s of the attempt (`C.TCPTimeout`), counted from the start of HTTP/3.
+  - **Memory of the HTTP/3 failure.** Written when the 3 s pass, as before (5 s, then twice as long, up to 5 min):
+    an opening that comes meanwhile goes to HTTP/2. A victory of HTTP/3 erases it. A failure of HTTP/3 after the 3 s
+    does not extend it; "the server has no extended CONNECT over HTTP/3" is remembered as such.
+  - **Status ([203](../203-MASQUE_STATUS/SPEC.md)) and the log line.** `transport` is the winner. After a victory of
+    HTTP/2, and when both have failed, `http3Error` is the error of HTTP/3 if it had failed by itself, otherwise
+    `HTTP/3 unavailable: no answer in 3s`. A victory of HTTP/3 writes no `http3Error`, however late it is.
+  - **Network change ([199](../199-MASQUE_RESTART_VERSION_MARKS/SPEC.md)).** It ends the attempt that is running,
+    before the connections of the old network are closed and the memory is cleared: their closing is not taken for a
+    failure of HTTP/3. The next attempt starts right after that, with HTTP/3. Without that an HTTP/3 of the old
+    network would hold the attempt after the reset has closed its HTTP/2. This item covers every opening of
+    `masque-client`: HTTP/3 only, HTTP/2 only and the one made while HTTP/3 is remembered as failed too.
+  - **`lx.sniff_guard` ([060](../060-TLS_FRAGMENT_AUTO_ON_DETOUR/SPEC.md)).** The versions do not share an attempt of
+    the guard. HTTP/3 is judged at its UDP socket, by an attempt and a carrier record of its own. HTTP/2 started next
+    to it gets its own attempt and record too: a fast error of HTTP/2 is retried with the opposite decision at once,
+    while HTTP/3 is still running, not after the end of the whole opening. An HTTP/2 cancelled by the victory of HTTP/3 or by a network
+    change says nothing about the path: its attempt is withdrawn, it leaves no pending pair and does not close one. A cancelled HTTP/3 counts as
+    failed, as before: it was silent for 3 s.
+  - **Not touched.** HTTP/3 only (`disable_version_fallback`), HTTP/2 only (`version: 2`), an attempt made while
+    HTTP/3 is remembered as failed, and every other HTTP client of the core: they open as before, except for the end by a network change in `masque-client`.
+  - **The price.** From the third second on a slow network carries two handshakes. If HTTP/2 is refused quickly and
+    HTTP/3 is silent, the attempt lasts until HTTP/3 ends, 15 s at most, and not 3 s; the connections wait by G3.
+- **G13.** What WARP answers when it does not open the tunnel (the owner, 2026-12-24). The rule is in force for a node
+  with `profile: cloudflare` alone; for the same keys written in full, for other servers of `masque-client` and for the
+  other HTTP clients of the core nothing changes.
+  - **A refused registration** is told by the code, not by the text. Over HTTP/3 the server closes the QUIC connection
+    with the application code `0x57525003`, before or after CONNECT. Over HTTP/2 it sends the TLS alert 46
+    (`certificate_unknown`) after the handshake. The alert counts only then: in TLS 1.3 it is encrypted, so it comes
+    from the server whose key the node has checked, and all it can be about is the client certificate, which is the
+    same for both versions. A refusal by a WARP node in the `detour` is about that node's registration and does not
+    count. An alert in the middle of the handshake may come from anyone on the path and does not count.
+  - **It ends the attempt at once**, whichever version has brought it: HTTP/2 is not started, or the version that is
+    still running is cancelled as the loser of G12. HTTP/3 is not remembered as failed when the refusal has come over
+    it. The next attempt comes after the usual pause: a deleted registration goes on opening tunnels for about 40 s,
+    and a new one may be refused for a while, so a refusal is not final.
+  - **The text** is one for both versions, `WARP refused the registration: it is deleted, or the key is not its own:
+    <cause>`: WARP answers a deleted registration and a key of another one in the same way. It is in the journal, in the
+    refusal of G4 and in `lastError`; an open tunnel that WARP closes with the same code gets it too. With
+    `disable_version_fallback` and `version: 2` the text is all that changes.
+  - **`http3Error`** is not written by a refusal that has come over HTTP/3: the field tells why HTTP/3 gave way to
+    HTTP/2, and it has not. When HTTP/2 has brought the refusal after the 3 s, HTTP/3 has its error by G12.
+  - **Any other answer over HTTP/3 within the 3 s** — an HTTP status, the connection closed by the server after the
+    QUIC handshake, the stream reset or ended — starts HTTP/2 at once and alone. HTTP/3 is not remembered as failed, and the memory of earlier
+    failures is erased: its path works, so the next attempt begins with it. The reason is in `http3Error`, the QUIC
+    connection is closed. If HTTP/2 fails too, its error is the error of the attempt. Before the rule such an attempt
+    ended without HTTP/2, or HTTP/3 was remembered as failed, depending on the moment of the answer.
+  - **No answer** — silence, a failure of the network, a connection that broke on our side, the end of the UDP socket
+    that a `detour` carries, at any stage: HTTP/2 with the memory, as in G11 and G12. So is a QUIC connection closed
+    before the end of its handshake: until then anyone on the path can forge the close. `lx.sniff_guard` counts all of
+    these as failures of the path, as before. "The server has no extended CONNECT over HTTP/3" is
+    remembered as such.
+  - **`handshake_detour` ([204](../204-MASQUE_HANDSHAKE_DETOUR/ALGORITHM.md))** comes first: the node has HTTP/3 only,
+    so no answer leads to HTTP/2 or past the jump server (F4). A refused registration is named in F1 and F2.
+  - **`lx.sniff_guard`.** A refused registration says nothing about the path: the attempt over HTTP/2 is withdrawn
+    and not retried. Over HTTP/3 a connection that the server has answered on after the handshake counts as a success,
+    although it closes at once; before the rule an early close counted as a failure of the path.
+  - **The price.** While WARP answers over HTTP/3 with an error, every attempt begins with it and costs one more QUIC
+    handshake.
+
+The packets of a forwarded flow (the `tun` inbound, no connection inside the device) are not touched by the rules:
+while the tunnel is not ready they are dropped, as upstream's, and the sender repeats them itself.
+
+Code: `protocol/masque/ready_wait_lx.go` (G1–G8), `transport/masque/client_ready_lx.go` (the wait, the sign of a drop of G10 and the bound of
+G9), `transport/http/tunnel_race_lx.go` with two `// lx:` inserts in `tunnel_client.go`, `guardLowerLx` in
+`transport/masque/client_lx.go` and `openingLx` in `client_restart_lx.go` (G12), `transport/http/client_h3_connect_wait_lx.go` and five `// lx:` inserts in `transport/http/client_h3.go` (G11), `transport/http/warp_refusal_lx.go` and `warp_refusal_h3_lx.go` with two inserts in each of `client_h3.go` and `tunnel_client.go` and one in each of `client_h2.go` and `client.go`, the line `SetWARPLx` in `protocol/masque/client.go`, `connectLx` and `withdrawAttemptLx` in `transport/masque/client_lx.go`, `common/lxdatagram/passed.go`, the mark `WARP` of the expanded profile (G13), `transport/http/handshake_lx.go` and one `// lx:` line in the same file (the HTTP/3 wait from
+the context of the opening, in force for its own client only: the HTTP client of a `detour` node stays on 5 s); in `protocol/masque/client.go` one marked line of the PostStart stage is changed. Tests:
+`protocol/masque/ready_wait_lx_test.go`, `TestToolsWaitEndpointReady`, `TestLXHTTP3FallbackTimeout`, `TestLXTunnelSilentAfterHandshakeFallsBack`,
+`TestLXTunnelRace*`, `TestLXLateConnectionNotTakenAgain`, `TestTunnelRace*`,
+`TestNetworkChangeForgetsOpeningHTTP3`, `TestLXWARP*`, `TestLXRefusalOfOtherServers`, `TestWARP*`,
+`TestTunnelRaceGuardIgnoresRefusal`, `TestDialedHandshakePassed`.
+
+**The other client endpoints of upstream.** `openvpn-client`, `openconnect`, `sstp-client` and `ikev2-client`
+without `on_demand` refused in the same way. Their tunnel clients are external libraries of upstream: outwards they
+give one wait for readiness, which runs through failed attempts, and do not tell whether an attempt is running now. A
+bound per connection does not suit them: with a dead server every connection would hang for 15 s. So such a node has
+one **bring-up window**, shared by all connections; G4, G7 and G9–G11 do not apply to these nodes.
+
+- **H1.** The window is opened by the first connection that finds the node not ready after the start, or after a
+  connection saw it ready. The window lasts 15 s (`C.TCPTimeout`). A connection or a packet connection that comes
+  inside the window waits for the tunnel until the window ends, not for 15 s of its own; ready — it goes on.
+- **H2.** The window is over and the node is not ready: a refusal at once, in upstream's words (`endpoint is not
+  ready yet`, in `sstp-client` and `ikev2-client` with the last error of the client), until the node is ready again.
+  A new window opens when a connection has seen the node ready and a later one finds it not ready. A node that came
+  up and went down with no connection in between opens no new window.
+- **H3.** A terminal error of the client (rejected credentials) ends the wait at once and closes the window; the
+  refusal is upstream's, as before the change.
+- **H4.** A delay measurement does not wait and opens no window (as G6); the state method of the node answers "not
+  ready" for as long as the tunnel is not ready.
+- **H5.** Before the PostStart stage — a refusal at once, no window opens. `sstp-client` keeps no sign of its start:
+  a connection before PostStart opens the window.
+- **H6.** Closing the endpoint ends the wait. The deadline of the connection itself ends it with its own error and
+  leaves the window as it is. An endpoint with `on_demand` behaves as upstream's. The reference manager orders a
+  pause for endpoints with `on_demand` only; `ikev2-client`, which reports its pause itself, does not wait while
+  paused.
+
+The moment "became not ready" is taken from the dials, not from events of the library: the mark is set by the
+connection that first found the node not ready. Hence two reservations: the window is counted from that connection,
+not from the drop itself, and with a dead server the first connection after the start (and those that come in the
+15 s after it) wait until the window ends — once.
+
+Code: the window is `common/lxready`; in each node `ready_wait_lx.go` and one marked insert at the top of `waitReady`
+(`client.go`; in `sstp-client` — `waitForTunnel`). The window is tied to the endpoint without a field in its struct.
+Tests: `common/lxready/wait_test.go` and `ready_wait_lx_test.go` in `protocol/openvpn`, `protocol/openconnect`,
+`protocol/sstp`, `protocol/ikev2`.

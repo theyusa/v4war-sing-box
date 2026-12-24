@@ -1,7 +1,6 @@
 package lxmtu
 
 import (
-	stdjson "encoding/json"
 	"net/netip"
 	"strings"
 	"testing"
@@ -61,7 +60,7 @@ func TestTable(t *testing.T) {
 	if IPUDP("1.2.3.4") != 28 || IPUDP("2001:db8::1") != 48 || IPUDP("example.com") != 48 {
 		t.Fatal("ip/udp overhead")
 	}
-	if TunnelDefaultMTU(C.TypeWireGuard) != 1408 || TunnelDefaultMTU(C.TypeMASQUEClient) != 1280 || TunnelDefaultMTU(C.TypeOpenVPNClient) != 0 {
+	if TunnelDefaultMTU(C.TypeWireGuard, 0) != 1408 || TunnelDefaultMTU(C.TypeMASQUEClient, 0) != 1280 || TunnelDefaultMTU(C.TypeOpenVPNClient, 0) != 0 {
 		t.Fatal("tunnel defaults")
 	}
 	for _, typeName := range []string{C.TypeWireGuard, C.TypeMASQUEClient, C.TypeOpenVPNClient, C.TypeOpenConnect} {
@@ -77,11 +76,6 @@ func TestTable(t *testing.T) {
 	for limit, want := range map[int]int{1100: 1200, 1200: 1200, 1232: 1232, 1452: 1452, 1500: 1452} {
 		if size, raised := QUICClamp(limit); size != want || raised != (limit < 1200) {
 			t.Fatalf("clamp %d: %d %v", limit, size, raised)
-		}
-	}
-	for mtu, want := range map[uint32]uint16{1280: 1331, 1420: 1452, 1100: 1200, 0: 1331} {
-		if got := MASQUEOuterInitialPacketSize(mtu); got != want {
-			t.Fatalf("masque outer %d: %d, want %d", mtu, got, want)
 		}
 	}
 }
@@ -160,13 +154,6 @@ func TestDecisionString(t *testing.T) {
 	if got := clamped.String(); got != "wg-exit mtu 1420 → 1200 clamped (limited by warp[masque-client] mtu 1280 via sel − 80 ipv6)" {
 		t.Fatal(got)
 	}
-	if clamped.ChainReason() != "clamped: "+clamped.Reason || filled.ChainReason() != "filled: "+filled.Reason {
-		t.Fatal("chain reason prefixes")
-	}
-	kept := Policy{Mode: ModeFill}.Apply("hy2", "initial_packet_size", 1300, true, 1232, "r")
-	if !strings.HasPrefix(kept.ChainReason(), "kept (explicit, fill)") {
-		t.Fatal(kept.ChainReason())
-	}
 }
 
 // ---- resolver -----------------------------------------------------------------
@@ -201,6 +188,7 @@ func hy2(server, detour string, packetSize int) *option.Hysteria2OutboundOptions
 	options.ServerPort = 443
 	options.Detour = detour
 	options.InitialPacketSize = packetSize
+	options.DisableChromeParrot = true // the parrot has a size of its own: parrot_test.go
 	return options
 }
 
@@ -532,7 +520,7 @@ func TestResolverFloor(t *testing.T) {
 // lx: SPEC 144 §2.3 — AWG s4 padding counts in the overhead.
 func TestResolverAWGPadding(t *testing.T) {
 	t.Parallel()
-	exit := wg("1.2.3.4", "wg-in", 0)
+	exit := wg("1.2.3.4", "wg-in", 1420)
 	exit.S4 = 20
 	decisions := (&graph{}).ep("wg-in", C.TypeWireGuard, wg("1.2.3.4", "", 0)).ep("wg-exit", C.TypeWireGuard, exit).align(t, Policy{})
 	d := findDecision(decisions, "wg-exit", "mtu")
@@ -726,117 +714,6 @@ func TestResolverDecisionOrder(t *testing.T) {
 	}
 }
 
-// ---- map form (chain) ---------------------------------------------------------
-
-func TestAlignMap(t *testing.T) {
-	t.Parallel()
-	t.Run("wg v4 peer", func(t *testing.T) {
-		m := map[string]any{"peers": []any{map[string]any{"address": "5.6.7.8"}}}
-		d := AlignMap(Policy{}, "wg-exit", C.TypeWireGuard, m, 1408, "limited by wg-in(wireguard) mtu 1408")
-		if d == nil || d.Configured != 1408 || d.Effective != 1348 || !d.Changed || d.Explicit {
-			t.Fatalf("%+v", d)
-		}
-		if NumberFromMap(m["mtu"]) != 1348 {
-			t.Fatalf("%v", m["mtu"])
-		}
-		if !strings.HasPrefix(d.ChainReason(), "filled: limited by wg-in(wireguard) mtu 1408 − 60 ipv4") {
-			t.Fatal(d.ChainReason())
-		}
-	})
-	t.Run("explicit json number clamps", func(t *testing.T) {
-		m := map[string]any{"mtu": stdjson.Number("1408"), "peers": []any{map[string]any{"address": "wg.example.com"}}}
-		d := AlignMap(Policy{}, "wg-exit", C.TypeWireGuard, m, 1280, "r")
-		if d.Effective != 1200 || !d.Explicit || NumberFromMap(m["mtu"]) != 1200 || !strings.HasPrefix(d.ChainReason(), "clamped:") {
-			t.Fatalf("%+v %v", d, m["mtu"])
-		}
-		fill := map[string]any{"mtu": float64(1408), "peers": []any{map[string]any{"address": "wg.example.com"}}}
-		d = AlignMap(Policy{Mode: ModeFill}, "wg-exit", C.TypeWireGuard, fill, 1280, "r")
-		if d.Effective != 1408 || d.Changed || d.Warning == "" || NumberFromMap(fill["mtu"]) != 1408 {
-			t.Fatalf("%+v", d)
-		}
-	})
-	t.Run("masque v6 server", func(t *testing.T) {
-		m := map[string]any{"server": "2606:4700:104::2"}
-		d := AlignMap(Policy{}, "warp", C.TypeMASQUEClient, m, 1400, "r")
-		if d.Changed || d.Effective != 1280 || m["mtu"] != nil || d.Warning != "" {
-			t.Fatalf("default 1280 fits under 1400 − 99: %+v", d)
-		}
-		explicit := map[string]any{"server": "2606:4700:104::2", "mtu": 1340}
-		d = AlignMap(Policy{}, "warp", C.TypeMASQUEClient, explicit, 1400, "r")
-		if !d.Changed || d.Effective != 1301 || NumberFromMap(explicit["mtu"]) != 1301 {
-			t.Fatalf("%+v", d)
-		}
-		// 1300 − 99 = 1201 is below the IPv6 floor: the default 1280 stays, with a warning
-		floored := map[string]any{"server": "2606:4700:104::2"}
-		d = AlignMap(Policy{}, "warp", C.TypeMASQUEClient, floored, 1300, "r")
-		if d.Changed || d.Effective != 1280 || floored["mtu"] != nil || !strings.Contains(d.Warning, "leaves 1201 bytes") {
-			t.Fatalf("%+v %v", d, floored["mtu"])
-		}
-	})
-	t.Run("wg with s4 and an IPv6 address", func(t *testing.T) {
-		m := map[string]any{"s4": stdjson.Number("20"), "address": []any{"10.0.0.2/32", "fd00::2/128"}, "peers": []any{map[string]any{"address": "5.6.7.8"}}}
-		d := AlignMap(Policy{}, "wg-exit", C.TypeWireGuard, m, 1408, "r")
-		if d.Effective != 1328 || NumberFromMap(m["mtu"]) != 1328 || !strings.Contains(d.Reason, "(s4 20)") {
-			t.Fatalf("%+v", d)
-		}
-		low := map[string]any{"address": []any{"fd00::2/128"}, "peers": []any{map[string]any{"address": "5.6.7.8"}}}
-		d = AlignMap(Policy{}, "wg-exit", C.TypeWireGuard, low, 1280, "r")
-		if d.Effective != 1280 || !d.Changed || NumberFromMap(low["mtu"]) != 1280 || !strings.Contains(d.Warning, "fragmented") {
-			t.Fatalf("%+v", d)
-		}
-		v4 := map[string]any{"address": "10.0.0.2/32", "peers": []any{map[string]any{"address": "5.6.7.8"}}}
-		d = AlignMap(Policy{}, "wg-exit", C.TypeWireGuard, v4, 1280, "r")
-		if d.Effective != 1220 || d.Warning != "" {
-			t.Fatalf("%+v", d)
-		}
-	})
-	t.Run("unlimited keeps and carries the reason", func(t *testing.T) {
-		m := map[string]any{"mtu": 1408}
-		d := AlignMap(Policy{}, "wg-exit", C.TypeWireGuard, m, Unlimited, "warning: tuic")
-		if d.Changed || d.Effective != 1408 || d.Reason != "warning: tuic" || NumberFromMap(m["mtu"]) != 1408 {
-			t.Fatalf("%+v", d)
-		}
-	})
-	t.Run("openvpn warns", func(t *testing.T) {
-		m := map[string]any{"mtu": 1500, "server": "1.2.3.4"}
-		d := AlignMap(Policy{}, "ovpn", C.TypeOpenVPNClient, m, 1280, "r")
-		if d.Changed || d.Warning == "" || NumberFromMap(m["mtu"]) != 1500 {
-			t.Fatalf("%+v", d)
-		}
-	})
-	t.Run("hysteria2 link", func(t *testing.T) {
-		m := map[string]any{"server": "2606:4700:104::2"}
-		d := AlignMap(Policy{}, "hy2", C.TypeHysteria2, m, 1408, "limited by wg-in(wireguard) mtu 1408")
-		if d == nil || d.Effective != 1360 || !d.Changed || NumberFromMap(m["initial_packet_size"]) != 1360 || m["disable_path_mtu_discovery"] != true {
-			t.Fatalf("%+v %v", d, m)
-		}
-		explicit := map[string]any{"server": "1.2.3.4", "initial_packet_size": stdjson.Number("1300"), "disable_path_mtu_discovery": false}
-		d = AlignMap(Policy{Mode: ModeFill}, "hy2", C.TypeHysteria2, explicit, 1280, "r")
-		if d.Changed || explicit["disable_path_mtu_discovery"] != false || NumberFromMap(explicit["initial_packet_size"]) != 1300 || d.Warning == "" {
-			t.Fatalf("%+v %v", d, explicit)
-		}
-		d = AlignMap(Policy{}, "hy2", C.TypeHysteria2, explicit, 1280, "r")
-		if !d.Changed || d.Effective != 1252 || explicit["disable_path_mtu_discovery"] != true {
-			t.Fatalf("%+v %v", d, explicit)
-		}
-	})
-	t.Run("QUIC minimum", func(t *testing.T) {
-		m := map[string]any{"server": "2606:4700:104::2"}
-		d := AlignMap(Policy{}, "hy2", C.TypeHysteria2, m, 1240, "r")
-		if d.Effective != 1200 || !strings.Contains(d.Warning, "QUIC minimum") {
-			t.Fatalf("%+v", d)
-		}
-	})
-	t.Run("other types", func(t *testing.T) {
-		if d := AlignMap(Policy{}, "vless", C.TypeVLESS, map[string]any{}, 1280, "r"); d != nil {
-			t.Fatalf("%+v", d)
-		}
-	})
-	if NumberFromMap(stdjson.Number("1.5e3")) != 1500 || NumberFromMap(int64(7)) != 7 || NumberFromMap(uint32(9)) != 9 || NumberFromMap("x") != 0 {
-		t.Fatal("number forms")
-	}
-}
-
 // lx: SPEC 165 М2 — the capacity of a chain hop is the minimum of its
 // position and the hop below: the position may be disabled or pick direct.
 // A chain as a detour target carries what its top hop carries.
@@ -848,7 +725,7 @@ func TestResolverМ2ChainHop(t *testing.T) {
 	exit := wg("5.6.7.8", "virt#1", 1420)
 	hy := hy2("9.9.9.9", "virt", 0)
 	decisions := (&graph{}).
-		out("warp", C.TypeMASQUE, masque("162.159.192.1", "", 1280)).
+		ep("warp", C.TypeMASQUEClient, masque("162.159.192.1", "", 1280)).
 		out("s5", C.TypeSOCKS, socks).
 		ep("wg-exit", C.TypeWireGuard, exit).
 		out("virt", C.TypeChain, &option.ChainOutboundOptions{Outbounds: []string{"warp", "s5", "wg-exit"}}).

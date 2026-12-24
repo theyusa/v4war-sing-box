@@ -34,6 +34,7 @@ type Outbound struct {
 	client    *socks.Client
 	resolve   bool
 	uotClient *uot.Client
+	socks4Lx  bool // lx: SPEC 187 — SOCKS 4 or 4a
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SOCKSOutboundOptions) (adapter.Outbound, error) {
@@ -52,12 +53,19 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		return nil, err
 	}
 	outboundDialer = lxhandshake.NewDialer(outboundDialer) // lx: SPEC 161 — the timer starts after this dial
+	// lx:begin SPEC 200 — SOCKS4 carries UDP only inside udp_over_tcp
+	networks, err := lxOutboundNetworks(version, options)
+	if err != nil {
+		return nil, err
+	}
+	// lx:end SPEC 200
 	outbound := &Outbound{
-		Adapter:   outbound.NewAdapterWithDialerOptions(C.TypeSOCKS, tag, options.Network.Build(), options.DialerOptions),
+		Adapter:   outbound.NewAdapterWithDialerOptions(C.TypeSOCKS, tag, networks, options.DialerOptions), // lx: SPEC 200
 		dnsRouter: service.FromContext[adapter.DNSRouter](ctx),
 		logger:    logger,
 		client:    socks.NewClient(outboundDialer, options.ServerOptions.Build(), version, options.Username, options.Password),
 		resolve:   version == socks.Version4,
+		socks4Lx:  version != socks.Version5, // lx: SPEC 187
 	}
 	uotOptions := common.PtrValueOrDefault(options.UDPOverTCP)
 	if uotOptions.Enabled {

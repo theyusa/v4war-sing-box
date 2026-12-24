@@ -91,13 +91,13 @@ func (r *Resolver) Validate() error {
 }
 
 // Align aligns every node and returns the decisions in config order. In
-// ModeOff nothing is touched and nothing is returned.
+// ModeOff nothing is touched and only chromeParrotWarnings are returned.
 func (r *Resolver) Align() ([]Decision, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
 	if r.policy.Mode == ModeOff {
-		return nil, nil
+		return r.chromeParrotWarnings(), nil
 	}
 	for _, tag := range r.order {
 		r.alignNode(tag)
@@ -136,7 +136,7 @@ func (r *Resolver) capacityOf(tag string) capacity {
 		return capacity{value: Unlimited}
 	}
 	switch options := n.options.(type) {
-	case *option.WireGuardEndpointOptions, *option.MASQUEOutboundOptions, *option.MASQUEClientEndpointOptions,
+	case *option.WireGuardEndpointOptions, *option.MASQUEClientEndpointOptions,
 		*option.OpenVPNClientEndpointOptions, *option.OpenConnectEndpointOptions:
 		return r.tunnelCapacity(n)
 	case *option.TailscaleEndpointOptions:
@@ -185,13 +185,14 @@ func (r *Resolver) capacityOf(tag string) capacity {
 
 // tunnelCapacity is the tunnel's effective mtu, i.e. after its own alignment
 // (recursively down the detour graph). 0 (openvpn/openconnect without mtu)
-// is Unlimited: we do not know the value the tunnel will negotiate.
+// is Unlimited: we do not know the value the tunnel will negotiate. A
+// masque-client that may run over HTTP/3 carries at most MASQUEHTTP3MTU.
 func (r *Resolver) tunnelCapacity(n *node) capacity {
 	mtu := r.alignNode(n.tag)
 	if mtu == 0 {
 		return capacity{value: Unlimited}
 	}
-	return capacity{value: int(mtu), reason: describeTunnel(n, mtu)}
+	return limitMASQUE(n, capacity{value: int(mtu), reason: describeTunnel(n, mtu)})
 }
 
 func describeTunnel(n *node, mtu uint32) string {
@@ -275,7 +276,7 @@ func carriesIPv6(n *node) bool {
 			}
 		}
 		return false
-	case *option.MASQUEOutboundOptions, *option.MASQUEClientEndpointOptions:
+	case *option.MASQUEClientEndpointOptions:
 		return true
 	}
 	return false
@@ -290,9 +291,6 @@ func tunnelFields(n *node) (mtu uint32, server string, explicit bool) {
 		if len(options.Peers) > 0 {
 			server = options.Peers[0].Address
 		}
-	case *option.MASQUEOutboundOptions:
-		mtu = options.MTU
-		server = options.Server
 	case *option.MASQUEClientEndpointOptions:
 		mtu = options.MTU
 		server = options.Server
@@ -307,7 +305,10 @@ func tunnelFields(n *node) (mtu uint32, server string, explicit bool) {
 	}
 	explicit = mtu != 0
 	if !explicit {
-		mtu = TunnelDefaultMTU(n.typeName)
+		mtu = TunnelDefaultMTU(n.typeName, tunnelPadding(n))
+	}
+	if masque, isMASQUE := n.options.(*option.MASQUEClientEndpointOptions); isMASQUE && masque.MTUByProfile { // lx: SPEC 196
+		explicit = false
 	}
 	return mtu, server, explicit
 }
@@ -315,8 +316,6 @@ func tunnelFields(n *node) (mtu uint32, server string, explicit bool) {
 func setTunnelMTU(n *node, mtu uint32) {
 	switch options := n.options.(type) {
 	case *option.WireGuardEndpointOptions:
-		options.MTU = mtu
-	case *option.MASQUEOutboundOptions:
 		options.MTU = mtu
 	case *option.MASQUEClientEndpointOptions:
 		options.MTU = mtu
@@ -402,10 +401,11 @@ func (r *Resolver) alignOf(tag string) uint32 {
 	return decision.Effective
 }
 
-// alignQUIC derives initial_packet_size = capacity − ip/udp, clamped to the
+// alignQUIC derives initial_packet_size = capacity − ip/udp − obfs, clamped to the
 // QUIC range, and turns PMTUD off with it (SPEC 120 §2.2, §2.4). An explicit
 // value is left alone in fill, lowered in clamp; PMTUD is only touched
-// together with the value.
+// together with the value. A Chrome-parroting node has a size of its own:
+// alignChromeParrot.
 func (r *Resolver) alignQUIC(n *node, quic *option.QUICOptions, server string) {
 	detour := detourOf(n.options)
 	if detour == "" {
@@ -418,12 +418,27 @@ func (r *Resolver) alignQUIC(n *node, quic *option.QUICOptions, server string) {
 		}
 		return
 	}
-	overhead := IPUDP(server)
+	obfuscation := obfsOf(n)
+	overhead := IPUDP(server) + obfuscation.overhead
 	limit := value - overhead
-	size, raised := QUICClamp(limit)
+	frameWarning := ""
+	if !r.policy.Excepted(n.tag) {
+		frameWarning = obfuscation.frameWarning(n.tag, reason, server, value)
+	}
+	reason = quicReason(reason, server, obfuscation)
 	configured := uint32(quic.InitialPacketSize)
-	decision := r.policy.Apply(n.tag, "initial_packet_size", configured, configured != 0, uint32(size),
-		"detour "+reason+" − "+strconv.Itoa(overhead)+" "+Family(server))
+	if options := chromeParrotOptions(n); options != nil {
+		decision := r.alignChromeParrot(n, options, limit, reason, Decision{
+			Tag: n.tag, Field: "initial_packet_size", Configured: configured, Effective: configured, Explicit: configured != 0,
+			Below: detour, Overhead: overhead,
+		})
+		decision.Warning = joinWarning(decision.Warning, frameWarning)
+		r.record(n.tag, decision)
+		return
+	}
+	size, raised := QUICClamp(limit)
+	size = min(size, quicSizeCeiling(obfuscation))
+	decision := r.policy.Apply(n.tag, "initial_packet_size", configured, configured != 0, uint32(size), reason)
 	decision.Below, decision.Overhead = detour, overhead // lx: SPEC 165 М4
 	if decision.Changed {
 		quic.InitialPacketSize = int(decision.Effective)
@@ -432,14 +447,15 @@ func (r *Resolver) alignQUIC(n *node, quic *option.QUICOptions, server string) {
 		decision.Reason += "; pmtud off"
 	}
 	if raised && (decision.Changed || decision.Warning != "") {
-		decision.Warning = joinWarning(decision.Warning, n.tag+" initial_packet_size "+strconv.Itoa(size)+" will not fit: path limit "+strconv.Itoa(limit)+" is below the QUIC minimum "+strconv.Itoa(QUICMinPacketSize))
+		decision.Warning = joinWarning(decision.Warning, quicMinimumWarning(n.tag, size, limit))
 	}
+	decision.Warning = joinWarning(decision.Warning, frameWarning)
 	r.record(n.tag, decision)
 }
 
 func joinWarning(existing, added string) string {
-	if existing == "" {
-		return added
+	if existing == "" || added == "" {
+		return existing + added
 	}
 	return existing + "; " + added
 }

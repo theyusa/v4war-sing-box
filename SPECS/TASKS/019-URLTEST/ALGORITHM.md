@@ -23,8 +23,29 @@ without waiting for the end of the run (§5.1, §5.2; decisions — §9; the for
 are added. The rules of `failover` and the balancer are not changed: §5.3 and §5.4 only add why the
 urgent switch and penalties are not needed there.
 
+**Revision of 2026-12-22 (line 1.15): a member that is not ready.** The owner's decision of
+2026-12-22, the text accepted by the AI PM the same day; decisions — §9, what was added during
+writing — §10 (П17–П22). The shared layer gets §4.7 (K1–K6): a member whose tunnel was not up
+at the moment of a probe is probed again 5, 15 and 30 s later instead of waiting for the next
+scheduled run. C1, R4, I11 are changed, I14–I16, L16–L21 and scenarios 39–48 are added.
+
 The balancer (`mode: balancer`) is described in the [ALGORITHM of task 138](ALGORITHM_BALANCER.md)
-and is not changed by this document. Only the shared-layer rules §4.2–§4.4 and §4.6 apply to it.
+and is not changed by this document. Only the shared-layer rules §4.2–§4.4, §4.6 and §4.7 apply to it.
+
+## Contents
+
+- [1. Model](#1-model)
+- [2. Observations](#2-observations)
+- [3. Axioms](#3-axioms)
+- [4. Shared layer](#4-shared-layer)
+- [5. Mode policies](#5-mode-policies)
+- [6. What must hold](#6-what-must-hold)
+- [7. Limits](#7-limits)
+- [8. Check by scenarios](#8-check-by-scenarios)
+- [9. Owner's decisions](#9-owners-decisions)
+- [10. Proposed during writing](#10-proposed-during-writing)
+- [11. What to check in the code](#11-what-to-check-in-the-code)
+- [12. Constants](#12-constants)
 
 ## 1. Model
 
@@ -38,7 +59,9 @@ What the group has:
   All groups of the core and the manual clash-API test write records.
 - **Liveness**: `alive(m) ⇔ rec(m)` exists. The group has no other sign of liveness.
 - **A probe** `P(m)`: an HTTP request over TCP to the group's `url` through `m`, timeout `T` = 15 s.
-  An answer writes `rec(m)`, a refusal or silence erases it.
+  An answer writes `rec(m)`, a refusal or silence erases it. A run erases at its end, and by then
+  another group may have measured the member: a record made after the probe failed is not erased
+  (А4).
 - **Declared networks** `net(m) ⊆ {tcp, udp}` — by node type. A group declares both.
 - **The outcome of a live connection** through the selected member: it opened or an open error.
 - **A penalty** `p(m)` — an integer from 0 to `P_max` = 12, only in `fastest` and hold. Each group
@@ -57,7 +80,8 @@ silent ladder member holds the lead; `σ` = 1 s — the ladder step;
 `R` = 5 s — the validity period of a forced run's result; `G_udp` = 60 s and `G_tcp` = 15 s — the
 least interval between probes of one node on complaints; `P_bad` = 3 — the number of penalties from
 which a member is bad; `P_max` = 12 — the penalty ceiling; `G_valve` = 2 min — the least interval
-between runs of the S11 valve; `cur` — the selected member; `pos(m)` — the member's place in the
+between runs of the S11 valve; `κ1` = 5 s, `κ2` = 15 s, `κ3` = 30 s — the moments of the
+re-probes of a member that was not ready, counted from the probe that found it not ready; `cur` — the selected member; `pos(m)` — the member's place in the
 list, "above" means a smaller number.
 
 ## 2. Observations
@@ -71,6 +95,7 @@ list, "above" means a smaller number.
 | a UDP open error | live connection | a complaint (U1) or nothing (U2); in `fastest` also a second attempt and a penalty (S6) |
 | the outcome of the second attempt | live connection | it opened through another member — the first one works badly; it did not open — nothing is known about the members (А6) |
 | a network change signal | platform | a forced run (N1) |
+| a probe refused at once while the tunnel of the node is not up | group run | `rec(m)` is erased as on any refusal; the member gets re-probes (K1, K2) |
 
 ## 3. Axioms
 
@@ -101,19 +126,22 @@ questions: whom to probe in a run, whom to select, what to do with a live connec
 - **C1. Two kinds of run.** A *scheduled* run is started by the group timer every `interval`.
   A *forced* run is started by: a recheck of the group from the daemon API or the clash API, a
   network change signal (N1), the penalty emergency valve ([SPEC 054](HISTORY.md#task-054)), a
-  cascade from a parent group (G2).
+  cascade from a parent group (G2). A re-probe of a member that was not ready (K3) is an
+  unscheduled run, as the run on a complaint (C4).
 - **C2. A scheduled run** probes the members the policy named. A member with a fresh record is not
   probed and counts as answered; freshness and the pause between runs are per
   [SPEC 125](HISTORY.md#task-125): a record is fresh if it was made after the end of the previous
   scheduled run, and a run that comes sooner than `interval/2` after the end of the previous one is
-  skipped.
+  skipped. The balancer has neither the freshness nor the pause: its scheduled run probes the pool
+  nodes every time ([ALGORITHM 138](ALGORITHM_BALANCER.md), §5).
 - **C3. A forced run** probes the members the policy named, in the order it set. The freshness of
   records and the pause of C2 do not apply to it.
 - **C4. An unscheduled run on a complaint** (U1, S5, F9) goes without the pause of C2 and without
   regard to record freshness. In `failover` and hold it probes the same members as the mode's
   scheduled run; in `fastest` — only the members the complaint came against. A complaint against the
   second-attempt member (S5) adds it to the probed ones in hold too. A complaint that comes during
-  any run of the group starts nothing.
+  any run of the group starts nothing and spends nothing: the limits F9 and U3 count from a probe
+  that started.
 
 ### 4.2 Member group
 
@@ -133,8 +161,10 @@ questions: whom to probe in a run, whom to select, what to do with a live connec
     erased the record itself on the error and reselected the node points after the request to a node
     the request did not go through.
 
-  A member-group is probed the same way, by one request, in the confirming probe F4 and on the ladder
-  F6 if the run is not forced.
+  A member-group is probed the same way, by one request, in the confirming probe F4 of any run — its
+  own forced run would hand back the result of the first answer (R3) — and on the ladder F6 if the
+  run is not forced. The balancer's scheduled run ignores the age of the records but is not a forced
+  one: a member-group gets one request in it too.
 - **G2. A forced run: a cascade only into the auto group the policy reached.** If the parent's policy
   named a member that is an auto group, it performs its own forced run by its own policy (subject to
   R1–R3), after which the parent reads the record of its current leaf. A member the parent's policy
@@ -150,20 +180,30 @@ questions: whom to probe in a run, whom to select, what to do with a live connec
 No more than one run in flight per group.
 
 - **R1. Joining.** A forced run request that comes while a forced run of this group is in progress
-  does not start a new one: it waits for the end of the running one and takes its result.
+  does not start a new one: it waits for the end of the running one and takes its result. The result
+  answers the request only if the run is *whole* — it was not cut short by the term or the
+  cancellation of the request that started it — and *current*: it started after the last network
+  change signal known to the request (N1). Otherwise the waiting ones start one new forced run, common
+  for all of them.
 - **R2. A queue behind a scheduled one.** A forced run request that comes while a scheduled or an
   unscheduled one is in progress waits for its end and then starts a forced run.
 - **R3. A ready result.** A forced run request that comes less than `R` = 5 s after the end of the
-  previous forced run of this group makes no probes and takes its result. There is no exception by
-  source: a recheck from the app obeys the same rule.
-- **R4. A scheduled tick** that comes during any run is skipped.
-- **R5. The wait is bounded** by the request context and the closing of the group: closing the core
-  releases the waiting ones.
+  previous forced run of this group makes no probes and takes its result, if that run is whole and
+  current (R1). There is no exception by source: a recheck from the app obeys the same rule.
+- **R4. A scheduled tick** that comes during any run is skipped; a tick that comes during a
+  re-probe (K3) waits for its end.
+- **R5. The wait and the run are bounded** by the request context and the closing of the group: closing
+  the core releases the waiting ones, who start nothing, and ends a run in progress, whoever asked for
+  it.
 
 ### 4.4 Network change
 
 - **N1.** On a network change signal every auto group performs a forced run by its own policy.
-  Requests from several parents and the direct signal converge into one run per R1–R3.
+  Requests from several parents and the direct signal converge into one run per R1–R3. A run started
+  before the signal probed members in the previous network and does not answer it: after such a run
+  one more goes, one for all the signals that came during it. The cascade G2 carries into the nested
+  group the number of the signal the parent's run answers, so one signal does not give the nested
+  group two runs, whichever comes first — the cascade or the signal itself.
 - **N2 (proposal П2, §10).** An auto group unreachable from the active routing tree skips the run on
   a network change signal — by the same condition by which it skips scheduled runs
   ([FEATURE 008](../../FEATURES/008-ENERGY/FEATURE.md)). The condition applies only when node idle
@@ -202,6 +242,73 @@ Applies in `fastest` and `failover`. The balancer keeps its behaviour
   excludes such a measurement from self-healing; `failover` retries it per F8 (П7, §10). The
   connection test ([SPEC 139](../139-CONNECTION_TEST/SPEC.md)) gets a second attempt but causes no
   penalties, complaints or selection changes, as before.
+
+### 4.7 A member that is not ready
+
+A tunnel node brings its tunnel up in the background after the start, after a network change and
+after the device wakes up. Until the tunnel is up the node refuses a connection at once, without
+sending anything to the network (the measurement; a user connection is held by such a node
+until the tunnel is ready, [SPEC 110](../110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md), §15). A run that fell into this window (0.3–0.8 s for `masque-client`
+on a start) left the member without a record until the next scheduled run, `interval` later.
+
+- **K1. Not ready.** A probe of member `m` ended with a refusal — not with silence for `T` — and
+  right after the refusal a tunnel node on the path of the probe reports that it refuses
+  connections because its tunnel is not up: the leaf of `m`, or a node the leaf dials through
+  (`detour`). The sign is the state the node reports; the text of the error is not looked at. The
+  nodes that report it are the client endpoints `masque-client`, `openvpn`, `openconnect`, `sstp`
+  and `ikev2` without `on_demand`. With `on_demand`, and after the node's own idle sleep, a
+  connection wakes the tunnel and waits for it instead of being refused: such a node is never "not
+  ready". Neither is a node whose client stopped with a terminal error, such as rejected
+  credentials. WireGuard, AWG and Tailscale do not have this window: they are started before the
+  first run, and a probe through them waits for the handshake; their refusals (switched off by
+  hand, a failed start, the build budget) are not "not ready". The probe result itself is
+  ordinary: the record is erased and the policy reacts as to any probe that did not answer.
+- **K2. A series of re-probes.** A not-ready outcome of a probe of the group — in a scheduled,
+  forced or unscheduled run, on the ladder F6, in the confirming probe F4 — starts a series for `m`:
+  re-probes `κ1` = 5 s, `κ2` = 15 s and `κ3` = 30 s after that probe. A member has at most one
+  series; a not-ready outcome that comes while the series goes neither starts another one nor moves
+  it. A re-probe never starts a series. No run waits for a member that is not ready: the run ends
+  as before.
+- **K3. A re-probe** is an unscheduled run of the group, without the pause of C2 and without regard
+  to record freshness. It probes the members whose re-probe is due at that moment, and nobody else;
+  a member-group gets one request through it (G1). In `failover` it is the run of K5.
+  - It obeys §4.3: a group has one run in flight. A re-probe that falls due during a run waits for
+    its end; re-probes that became overdue meanwhile merge into one, and the next re-probe of the
+    series is the first of `κ1…κ3` still ahead.
+  - A scheduled tick that comes during a re-probe waits for its end instead of being skipped (R4);
+    a forced request waits per R2; a complaint — per C4.
+  - A re-probe is not a forced run: R1–R3 do not see it, penalties are not zeroed, the limits
+    `G_tcp` and `G_udp` are not spent, the group's activity is not marked.
+  - When a re-probe falls due, the series of `m` ends without a probe if `rec(m)` already exists,
+    if the device is paused, or if the group skips its runs as unreachable from the active routing
+    tree (the condition of N2).
+- **K4. The outcome.**
+  - `m` answered → `rec(m)` is written, the series ends, the selection is revised per K5.
+  - `m` is not ready again (K1) → the series goes on; after the third re-probe it ends and `m` waits
+    for the next run of the group.
+  - `m` did not answer for another reason — in a re-probe or in any other run of the group that
+    probes it meanwhile — → the series ends: this is an ordinary death.
+  - A re-probe cut short by the closing of the group says nothing.
+- **K5. The selection after a re-probe that answered** follows the rules of the mode; there is no
+  rule of its own. A change is an ordinary selection change: connections are broken or kept per
+  `interrupt_exist_connections`.
+  - `fastest`: if the selection of a network has no record or is bad — S2 over the records.
+    Otherwise only `m` is compared with it: the selection moves to `m` if `m` is good, declared the
+    network and is faster than the selection by more than `tolerance`. No third member is selected
+    by a re-probe.
+  - Hold: per H1 and H4: a held member that is alive and good stays, however much faster `m` is; a
+    network whose held member has no record or is bad moves to the fastest of the live good ones.
+  - `failover`: the re-probe of `m` is an ordinary unscheduled run F2–F7: `cur` and all above it are
+    probed, a return upwards needs the second answer after `δ` (F4, I3), a silent `cur` is left by
+    the ladder (F6). It is not made, and the series ends, if `m` stands below `cur` and `cur` has a
+    record (А5).
+  - `balancer`: `rec(m)` is written, and `m` takes an empty slot or the slot of a dead node by the
+    fill rule of the balancer, as a node that answers a probe; live slots stay as they are. A
+    re-probe that did not answer erases nothing and changes no mark of the balancer.
+- **K6. A network change signal** ends every series of the group started before it: the forced run
+  of N1 starts new ones for the members it finds not ready. A series started by the run that
+  answers the signal — the cascade of a parent may reach the group before the signal does (N1) —
+  stays. Closing the group ends them all.
 
 ## 5. Mode policies
 
@@ -355,7 +462,7 @@ the ladder F6, however many members the group has.
 ### 5.4 `balancer`
 
 The policy is [ALGORITHM 138](ALGORITHM_BALANCER.md) and [SPEC 019](HISTORY.md#task-019), unchanged.
-Of the shared layer, G1–G4, R1–R5, N1–N2, W1–W3 apply to the balancer. The balancer has no penalties
+Of the shared layer, G1–G4, R1–R5, N1–N2, W1–W3, K1–K6 apply to the balancer. The balancer has no penalties
 S7. The urgent switch S9 is not needed by it: a node that answered takes an empty pool slot right
 during the run ([SPEC 019](HISTORY.md#task-019)), and a connection that did not open is retried
 through the next live slot.
@@ -369,7 +476,8 @@ through the next live slot.
 - **I3.** In `failover` a move to a member above while `cur` is alive requires two answers with a gap
   of no less than `δ`.
 - **I3а.** In `failover` the selection leaves `cur` only when its own probe ended without an answer.
-- **I4.** No more than one run in flight per group; no more than one forced run per `R`.
+- **I4.** No more than one run in flight per group; no more than one whole forced run per `R`, except
+  one more after a network change signal (N1).
 - **I5.** A UDP error changes neither the record nor, by itself, the selection — in any mode except
   the balancer, where [ALGORITHM 138](ALGORITHM_BALANCER.md) applies. In `fastest` it may give a
   penalty (S6), and the selection is then changed by the penalties (S8).
@@ -383,12 +491,20 @@ through the next live slot.
   when it opened through another. `0 ≤ p(m) ≤ P_max`.
 - **I11.** While the selected member has a record and is good, the selection of the network does not
   change inside a run. A change by speed happens only at the end of a run over all members (in hold —
-  only at the end of a forced run and of a run with the urgent switch).
+  only at the end of a forced run and of a run with the urgent switch) and, in `fastest`, at the
+  end of a re-probe that answered — to the re-probed member only (K5).
 - **I12.** In a run over all members a network does not stay on a member with no record longer than
   until the first answer of a member that declared this network.
 - **I13.** A selection change because of connection penalties does not break connections; a change
   because of a member's death and the final selection of a run break them per
   `interrupt_exist_connections`.
+
+- **I14.** A re-probe probes only the members whose series are due; in `failover` — `cur` and the
+  members above it, and the ladder if `cur` is silent, as any run of the mode. A series makes at
+  most three re-probes, a member has at most one series, a re-probe starts no series.
+- **I15.** A run does not wait for a member that is not ready, and a re-probe starts no forced run.
+- **I16.** A re-probe moves the selection only to the re-probed member, or off a selection that has
+  no record or is bad.
 
 The cost in numbers:
 
@@ -410,6 +526,10 @@ The cost in numbers:
   probe, about 30 s;
 - connection breaks per run — up to two per network: at the urgent switch and at the final selection,
   if it differs from the urgent one by more than `tolerance`;
+- a member that was not ready: the first re-probe 5 s after the probe that found it, or right
+  after the run in flight; a re-probe of a node that is still not ready sends nothing to the
+  network — the node refuses the connection locally (in `failover` the run also probes `cur` and
+  the members above); a member that stays not ready costs three such refusals per series;
 - a bad member returns to the good ones no sooner than one `interval` after the last penalty (3–5
   penalties) and no later than three (12 penalties).
 
@@ -465,6 +585,24 @@ The cost in numbers:
   carry the penalties of the former leaf; a node that is in two groups has its own counter in each.
 - **L15. A break twice per run.** The urgent selection is the first that answered, not the best; the
   final selection may leave it and break the connections opened during the run.
+
+- **L16. Hold and the balancer do not return to a node that came up late.** In hold the group that
+  left a not-ready node (a cold start, a network change) holds the replacement while it answers
+  (H4); in the balancer a live slot is not taken away. The re-probe only gives the node its record.
+- **L17. A series is not restarted before it ends**, and after `κ3` the member waits for the next
+  run, which starts a new series. A node whose tunnel never comes up gets a series from every run
+  and every complaint probe that finds it not ready: three local refusals each. A device that fell
+  asleep during a series ends it; after the wake the member waits for the next run.
+- **L18. A forced run that cascades into a nested auto group (G2).** The nested group finds its
+  member not ready and re-probes it itself; the parent learns of the answer at its own next run.
+- **L19. A long run delays the re-probe** (K3): in a group whose run lasts longer than `κ1` (a
+  silent member — up to `T` = 15 s; hundreds of members — minutes) the first re-probe goes right
+  after it.
+- **L20. The state is read after the refusal** (K1). A tunnel that came up between the refusal and
+  the reading gives no series: the member waits for the next run, as before the revision.
+- **L21. Two selection changes in a row.** A network change or a cold start moves the selection off
+  the not-ready node and 5 s later back: with `interrupt_exist_connections` on, connections are
+  broken twice.
 
 ## 8. Check by scenarios
 
@@ -524,11 +662,21 @@ not.
 17. **Two parents of one group (R1, R3).** `P1 = [G, X]`, `P2 = [G, Y]`, both in `fastest`. A network
     change signal: the direct run of `G` started; the cascades from `P1` and `P2` join (R1) or take
     the ready result (R3). `G` probes its members once.
+17а. **A second signal during the run of the first (N1, R1).** The run of `G` on the first signal has
+    probed `G1` and is waiting for `G2`. Two more signals come → they do not take its result; after it
+    ends `G` probes `G1` and `G2` once more, one run for both signals. The same if the second signal
+    comes a second after the end of the run.
+17б. **A recheck cut short (R1, R3).** A clash-API panel asks for a recheck with a 5 s term, the group
+    does not make it. A request that joined it, or came right after, does not take the partial result:
+    a new forced run goes.
 18. **A selector in the list (G3).** `[S, B]`, `S` is a selector with items `S1…S9`, `S3` is active.
     Any run: one request through `S` (it goes through `S3`). The other items are not probed.
 19. **A nested auto group in a scheduled run (G1).** A `fastest` parent `[G, X]`. Tick: one request
     through `G` and a probe of `X`. The parent does not start the run of `G`; the request extended
     the activity of `G`, its timer checks its members by its policy.
+19а. **A nested auto group in a balancer (G1).** The balancer `[G, X]`, `G` is a hold of a slow node.
+    Tick: one request through `G`; `G` keeps its node, its other members get no probe. If `G` is a
+    balancer, its quarantine stays.
 20. **A recheck from the app right after a network change (R3).** The run on the signal ended 3 s ago.
     A recheck from the app makes no probes and gets the same result.
 21. **Hold without leaving by speed (H4).** `fastest`, `tolerance: false`, `A` is held (900 ms), `B`
@@ -595,6 +743,38 @@ connection means: it did not open through `A`, the second attempt through `B` op
     → an error to the application, no penalties; the complaint against both: `A` ✓, `B` ✗ → the
     record of `B` is erased. Connection 2: `A` ✗ → `C` ✓ → `p(A)` = 1.
 
+Scenarios of the revision of 2026-12-22. `W` is a `masque-client` node, "not ready" — K1.
+
+39. **A cold start, `fastest` (K1, K2, K5).** `[W, B]`, `tolerance` = 50 ms. 0 s — the first run:
+    `W` refuses at once, its tunnel is not up; `B` ✓ 120 ms → the selection is `B` (S9). The run
+    ends. 5 s — the re-probe: `W` ✓ 40 ms → the series ends; `W` is faster than `B` by more than
+    `tolerance` → the selection is `W`. No re-probe at 15 s and 30 s. `B` is not probed.
+40. **A group of tunnel nodes only (K2, K3).** `[W1, W2, W3]`, all not ready at the first run → the
+    selection is `W1` (S2, no records), each has its series. 5 s — one re-probe run probes the
+    three: all ✓ → the selection has no record → S2.
+41. **The tunnel never comes up (K4, L17).** `W` refuses at 0 s, 5 s, 15 s and 30 s → the series
+    ends; nothing went to the network. The next scheduled run starts a new series.
+42. **`failover`, the first member comes up late (K5, F4).** `[W, B]`, `cur = W` (F1). 0 s — `W`
+    refuses, the ladder at once: `B` ✓ → `cur = B`. 5 s — the re-probe is a run: `B` ✓, `W` ✓;
+    after 2 s `W` ✓ → `cur = W`.
+43. **`failover`, the member below a live `cur` (K5, А5).** `[A, W]`, `cur = A`, `A` is silent: at
+    5 s the ladder probes `W`, it is not ready; at 8 s `A` ✓ → `cur = A`. The re-probe of `W` due
+    at 10 s is not made: `W` is below a live `cur`.
+44. **Hold (K5, L16).** `tolerance: false`, `[W, B]`. The first run: `W` not ready, `B` ✓ → `B` is
+    held. 5 s — `W` ✓ → the record is written, `B` stays held.
+45. **A network change (K6, L21).** `fastest`, the selection is `W`. A signal: the tunnel of `W`
+    restarts its session; the forced run: `W` not ready → the selection is `B`. 5 s — `W` ✓ → back
+    to `W` if it is faster by more than `tolerance`.
+46. **A re-probe and a long run (L19).** `[W, D, B]`, `D` is dead and silent. 0 s — the run: `W`
+    not ready, `B` ✓, `D` is silent until 15 s. The re-probe due at 5 s waits; 15 s — the run ends,
+    one re-probe for the two overdue moments: `W` ✓ → the selection is `W`.
+47. **A tunnel node behind an outbound (K1).** `m` is a `vless` outbound with `detour` to `W`. The
+    probe of `m` is refused by `W`, which is not ready → `m` gets the series.
+48. **A re-probe does not select a third member (K5, I16).** `fastest`, `[W, B, C]`, the selection
+    is `B` (120 ms); another group has just measured `C` at 30 ms. The re-probe: `W` ✓ 100 ms → not
+    faster than `B` by more than `tolerance` → the selection stays `B`; `C` waits for the end of
+    the next run over all members (I11).
+
 ## 9. Owner's decisions
 
 2026-11-29:
@@ -624,7 +804,8 @@ connection means: it did not open through `A`, the second attempt through `B` op
 - a selector is never expanded (G3); a scheduled check of a member-group is one request through it
   (G1); the cascade of a forced check goes only into the members the policy reached (G2);
 - storm protection: join, or take a result no older than 5 s, with no exception for a recheck from
-  the app (R1, R3);
+  the app (R1, R3). Since 2026-12-22 the rule is narrower: only a whole run started after the last
+  network change signal counts (П16, [§10](#10-proposed-during-writing), a decision of the AI PM);
 - in `failover` a connection that did not open is retried once through another member; the group's
   selection is changed only by a check (F8);
 - the current member is waited out to the end of its probe; after 5 s of its silence the ladder
@@ -658,6 +839,19 @@ connection means: it did not open through `A`, the second attempt through `B` op
 - the rules of the balancer and `failover` do not change (§5.3, §5.4);
 - the group status carries member penalties, `tolerance`, hold, `interval`, the run state
   ([SPEC.md](HISTORY.md#task-168)).
+
+2026-12-22, a member that is not ready (line 1.15; the words are in
+[HISTORY.md](HISTORY.md#not-ready-2026-12-22)):
+
+- a run waits for nobody: there is no barrier synchronization (K2, I15);
+- a member that answered "not ready" — and only it — is probed again 5, 15 and 30 s after the
+  check; the other members are not probed again (K2, K3);
+- the first re-probe that answers cancels the rest; a member not ready at the third one waits for
+  the next scheduled check (K4);
+- the result of a re-probe is an ordinary result of a check: the selection is revised by the rules
+  of the mode, there is no rule of its own (K5);
+- hold keeps its node until it fails, also when the node it left came up (L16);
+- the numbers 5, 15 and 30 s are constants, there is no config key.
 
 ## 10. Proposed during writing
 
@@ -711,6 +905,39 @@ the other modes:
 - **П15. `failover` is left as it is** in both divergences (П7, П12): the owner's decision of
   2026-12-07.
 
+Added on 2026-12-22 after an inspection of the code, the decision of the AI PM:
+
+- **П16. What result answers a request (R1, R3, N1).** Only the result of a whole run that started
+  after the last network change signal. Before that a second signal took the result of the run of the
+  first one, and a run cut short by its requester was handed out as a complete one.
+
+Added on 2026-12-22 during the writing of the revision "a member that is not ready", accepted by the
+AI PM the same day:
+
+- **П17. The sign of "not ready" is the state of the node, not the error (K1).** The refusal is an
+  untyped error in the upstream files of five protocols; the node reports its state through a method
+  in the fork's own files, and the group reads it right after the refusal. The cost is L20.
+- **П18. Who gets re-probes (K1).** The owner's thesis named WireGuard and AWG too. They have no
+  such window at a start, and a re-probe would wake a WireGuard node that sleeps and take a slot of
+  the build budget: they get none. Nodes with `on_demand` get none either.
+- **П19. The rule applies to any probe of the group, not only to the first run (K2):** the same
+  window opens after a network change, when the tunnel restarts its session and the forced run of
+  N1 comes at once.
+- **П20. A re-probe is a run and waits for the run in flight (K3).** The probe batch erases, when
+  it ends, the records of all members that failed in it: a bare probe during a run would have its
+  answer erased at the end of that run.
+- **П21. An exception to I11 (K5):** in `fastest` the selection may move at the end of a re-probe,
+  and only to the re-probed member (I16).
+- **П22. Connections at a selection change after a re-probe** are broken or kept per
+  `interrupt_exist_connections`, as at any change; with the setting on, a network change breaks
+  them twice (L21).
+
+- **П23. A record newer than the failed probe is not erased (§1, А4).** The probe batch erases the
+  records of the members that failed in it when it ends, minutes later in a large group. A record
+  another group or a re-probe made meanwhile was erased with them, and the group that had made it
+  stayed on a selection with no record until its next run. A finding of the same work; the
+  decision of the AI PM, 2026-12-22.
+
 ## 11. What to check in the code
 
 1. Each group has one policy, and there is no branching by mode outside it: a scheduled run, a forced
@@ -720,8 +947,8 @@ the other modes:
 3. The record of a member-group probe result goes under its leaf at the moment of writing (G1, L5).
 4. A forced request to a group with a forced run in progress waits and does not start a second one
    (R1); a result younger than 5 s is taken without probes (R3); a scheduled run does not replace a
-   forced one (R2).
-5. The waiting ones are released by closing the group (R5).
+   forced one (R2). A run cut short or started before the last network change signal answers nobody.
+5. The waiting ones are released and the run in progress is ended by closing the group (R5).
 6. `failover`: one selection for both networks (I1); the list of run probes is `cur` and above (F2);
    the confirmation after 2 s without regard to freshness (F4).
 7. `failover`: a connection error does not erase the record and does not change the selection; the
@@ -760,6 +987,16 @@ the other modes:
 22. The group status carries penalties with halving applied, `tolerance`, hold, `interval` and the
     run state.
 
+23. A member that is not ready: the sign is the state the node reports after a refusal, a timeout
+    does not count; one series per member, three re-probes at most, none started by a re-probe; a
+    re-probe waits for the run in flight and probes only the members due; a tick during a re-probe
+    waits; an answer ends the series, an ordinary failure ends it, a network change ends all
+    (K1–K4, K6, I14, I15).
+24. The selection after a re-probe: `fastest` — only the re-probed member against the selection,
+    by `tolerance`; hold — the held member stays; `failover` — the run of the mode, none for a
+    member below a live `cur`; the balancer — the record and the fill of a dead slot only (K5,
+    I16).
+
 ## 12. Constants
 
 | Name | Value | Rule |
@@ -777,3 +1014,4 @@ the other modes:
 | `P_max` | 12 | S7: the penalty ceiling |
 | penalty halving period | `interval` | S7 |
 | `G_valve` | 2 min | S11 |
+| `κ1`, `κ2`, `κ3` | 5 s, 15 s, 30 s | K2: re-probes of a member that was not ready, from the probe that found it |

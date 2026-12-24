@@ -522,7 +522,7 @@ func (s *StartedService) SubscribeStatus(request *SubscribeStatusRequest, server
 	interval := s.clampSubscribeInterval("SubscribeStatus", request.Interval)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	status := s.readStatus()
+	status, lxTraffic := s.readStatusTrafficLx() // lx: SPEC 202 — with the core the totals belong to
 	uploadTotal := status.UplinkTotal
 	downloadTotal := status.DownlinkTotal
 	for {
@@ -537,7 +537,13 @@ func (s *StartedService) SubscribeStatus(request *SubscribeStatusRequest, server
 			return server.Context().Err()
 		case <-ticker.C:
 		}
-		status = s.readStatus()
+		// lx:begin SPEC 202 — a new core counts its traffic from zero
+		lxPrevious := lxTraffic
+		status, lxTraffic = s.readStatusTrafficLx()
+		if lxTraffic != lxPrevious {
+			uploadTotal, downloadTotal = 0, 0
+		}
+		// lx:end SPEC 202
 		upload := status.UplinkTotal - uploadTotal
 		download := status.DownlinkTotal - downloadTotal
 		uploadTotal = status.UplinkTotal
@@ -1514,6 +1520,11 @@ func (s *StartedService) StartNetworkQualityTest(
 	request *NetworkQualityTestRequest,
 	server grpc.ServerStreamingServer[NetworkQualityTestProgress],
 ) error {
+	// lx:begin SPEC 139 §5.10 — a client that stops reading does not keep the test slot
+	if handled, lxErr := s.guardNetworkQualityTestLx(request, server); handled {
+		return lxErr
+	}
+	// lx:end SPEC 139
 	err := s.waitForStarted(server.Context())
 	if err != nil {
 		return err

@@ -26,21 +26,21 @@ func TestLiteRegistry(t *testing.T) {
 	for _, kept := range []string{
 		"socks", "http", "trojan", "vless", "vmess", "shadowsocks",
 		"hysteria", "hysteria2", "tuic", "shadowtls", "anytls", "ssh",
-		"direct", "block", "selector", "urltest", "masque", "snell",
+		"direct", "block", "selector", "urltest", "snell",
 		"trusttunnel", "chain", "byedpi",
 	} {
 		if _, ok := outbounds.CreateOptions(kept); !ok {
 			t.Fatalf("expected lite outbound %q to be registered", kept)
 		}
 	}
-	for _, stripped := range []string{"naive", "tor"} {
+	for _, stripped := range []string{"naive", "tor", "masque"} {
 		if _, ok := outbounds.CreateOptions(stripped); ok {
 			t.Fatalf("expected outbound %q to be stripped in lite build", stripped)
 		}
 	}
 
 	endpoints := include.EndpointRegistry()
-	for _, kept := range []string{"wireguard", "openvpn-client", "openconnect", "ikev2-client", "masque-client"} {
+	for _, kept := range []string{"wireguard", "openvpn-client", "openconnect", "ikev2-client", "masque-client", "masque-server"} {
 		if _, ok := endpoints.CreateOptions(kept); !ok {
 			t.Fatalf("expected lite endpoint %q to be registered", kept)
 		}

@@ -7,6 +7,19 @@ and the other keeps open without sending anything. The limit was set by the
 owner on 2026-12-13 (§3); the algorithm was approved by AI PM on
 2026-12-13. Context — [SPEC.md](SPEC.md) ([Russian](SPEC.ru.md)).
 
+## Contents
+
+- [1. Model](#1-model)
+- [2. Axioms](#2-axioms)
+- [3. Parameters](#3-parameters)
+- [4. Rules](#4-rules)
+- [5. Invariants and limits](#5-invariants-and-limits)
+- [6. Traces](#6-traces)
+- [7. Fast paths (checked by reading the code)](#7-fast-paths-checked-by-reading-the-code)
+- [8. Log](#8-log)
+- [9. Rule tests](#9-rule-tests)
+- [10. What to check in the code](#10-what-to-check-in-the-code)
+
 ## 1. Model
 
 `route.ConnectionManager.NewConnection` relays a TCP connection with two copies:
@@ -169,7 +182,7 @@ Cost, stated plainly:
   is counted in bytes of this connection; service frames of the layers below do
   not extend the limit. The close by the limit is a close of the stream (`Close`
   down the chain), as with `CloseAll`.
-- T14 (round_robin, [SPEC 138](../019-URLTEST/HISTORY.md#task-138)): its watch lies below our wrapper on the
+- T14 (`balancer`, [SPEC 138](../019-URLTEST/HISTORY.md#task-138)): its watch lies below our wrapper on the
   write path; `lxClientFinished` passes our wrapper as an `N.WriteCounter`. Our
   close is a `Close` from above, which `rrFirstByteConn` takes as a cancel, not a
   node failure. The `fastest` penalty reacts only to errors of opening a

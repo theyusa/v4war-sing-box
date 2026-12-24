@@ -1,8 +1,25 @@
 # Кто использует sing-box-lx
 
-[English version](consumers.md)
+> 🌐 English version: **[consumers.md](consumers.md)**.
 
 Проекты, которые поставляют [sing-box-lx](https://github.com/Leadaxe/sing-box-lx), встраивают его или строятся на нём. sing-box-lx — клиентское ядро на базе sing-box с XHTTP, AmneziaWG, MASQUE / Cloudflare WARP, шифрованием VLESS, TrustTunnel, демоном `lxd` и наблюдаемостью.
+
+Авторам клиентов: [переход клиента с 1.14 на 1.15](#переход-клиента-с-114-на-115), [что изменилось между пререлизами 1.15](#что-изменилось-между-пререлизами-115).
+
+## Оглавление
+
+- [Собственные потребители](#собственные-потребители)
+- [Проекты на базе sing-box-lx](#проекты-на-базе-sing-box-lx)
+  - [Клиенты и приложения](#клиенты-и-приложения)
+  - [Скрипты для роутеров](#скрипты-для-роутеров)
+  - [Инструменты и совместимые реализации](#инструменты-и-совместимые-реализации)
+- [Переход клиента с 1.14 на 1.15](#переход-клиента-с-114-на-115)
+  - [Конфиг не загружается](#конфиг-не-загружается)
+  - [Конфиг загружается, но работает иначе](#конфиг-загружается-но-работает-иначе)
+  - [API и AAR](#api-и-aar)
+  - [Сборка ядра](#сборка-ядра)
+- [Что изменилось между пререлизами 1.15](#что-изменилось-между-пререлизами-115)
+  - [`v1.15.0-lx.1-rc.10` после rc.9](#v1150-lx1-rc10-после-rc9)
 
 ## Собственные потребители
 
@@ -10,13 +27,13 @@
 |---|---|---|
 | [singbox-launcher](https://github.com/Leadaxe/singbox-launcher) | десктоп | бинарь `sing-box` (кладётся как `bin/sing-box`), опционально демон `lxd` |
 | [LxBox](https://github.com/Leadaxe/LxBox) | Android | `libbox.aar` и расширения `CommandClient` |
-| Роутеры OpenWrt | сборки mips / musl | бинарь как `lxd` вместе со скриптами установки |
+| [Скрипты установки для OpenWrt](../scripts-lx/openwrt/README.ru.md) | роутеры | статический бинарь `linux-*`, запущенный как `lxd` |
 
 ## Проекты на базе sing-box-lx
 
 Независимые проекты, которые поставляют это ядро, встраивают его или строятся на нём. Здесь они не сопровождаются; список составлен по их публичным репозиториям на 2026-12-20.
 
-**Клиенты и приложения**
+### Клиенты и приложения
 
 | Проект | Что это | Как использует sing-box-lx |
 |---|---|---|
@@ -25,10 +42,10 @@
 | [NyameBox](https://github.com/qr243vbi/nekobox) (оригинальный NekoBox под новым именем) | кроссплатформенный десктоп-клиент на Qt | его ядро [qr243vbi/sing-box](https://github.com/qr243vbi/sing-box) — форк sing-box-lx, подготовленный для NekoBox 6; outbound TrustTunnel появился здесь по запросу этого проекта |
 | [Hiddify](https://github.com/hiddify/hiddify-app) | мультиплатформенный клиент на собственном форке sing-box | [благодарности](https://github.com/hiddify/hiddify-sing-box/blob/v5/README.md?plain=1#L154-L157) его форка ядра [hiddify-sing-box](https://github.com/hiddify/hiddify-sing-box) называют sing-box-lx источником многих исправлений и спек, маскировки AmneziaWG 3.x, режимов DNS-группы, штрафов и failover в URL-тесте, sticky pool, REALITY `key_share` и MASQUE `vhttp`, а [utls-lx](https://github.com/Leadaxe/utls-lx) — источником отпечатков Firefox 148 и Safari 26.3; [README приложения](https://github.com/hiddify/hiddify-app/blob/main/README.md?plain=1#L141) называет оба, [документация ядра Hiddify](https://github.com/hiddify/hiddify.com/blob/main/docs/core/features/index.md) описывает эти фичи, а [ray2sing](https://github.com/hiddify/ray2sing) записывает значения AmneziaWG в форме sing-box-lx |
 | [VPN Direct](https://github.com/TT450/vpn-direct-app) | нативный клиент для Apple (iOS / macOS / tvOS) | его ядро — тонкий форк, начатый от sing-box-lx (XHTTP, AWG, MASQUE, шифрование VLESS, idle suspend) |
-| [CELERITY panel](https://github.com/ClickDevTech/CELERITY-panel) | self-hosted панель для серверов Hysteria 2 и Xray VLESS | её пробы узлов ставят и запускают sing-box-lx, собранный с `with_xhttp`, — то же ядро, что у клиентов панели |
+| [CELERITY panel](https://github.com/ClickDevTech/CELERITY-panel) | self-hosted панель для серверов Hysteria 2 и Xray VLESS | её пробы узлов ставят и запускают sing-box-lx, собранный с `with_xhttp`; на том же ядре работают клиенты панели |
 | [ZDT-D](https://github.com/GAME-OVER-op/ZDT-D) | модуль обхода ограничений для Android с root | запускает sing-box-lx отдельным компонентом со своим разделом API, включая аккаунт WARP / MASQUE |
 | [justray](https://github.com/luynrs/justray) | VPN-клиент в терминале | встраивает ядро как Go-модуль через `replace`, запинен на коммит ветки `lx` |
-| [JiajiaBox](https://github.com/weilai090624-code/JiajiaBox) | Android-клиент линии NekoBox | в уведомлениях называет sing-box-lx источником клиента VLESS Encryption |
+| [JiajiaBox](https://github.com/weilai090624-code/JiajiaBox) | Android-клиент линии NekoBox | в файле лицензионных уведомлений называет sing-box-lx источником клиента VLESS Encryption |
 | [MCRF](https://github.com/vnenapravo7-source/mcrf) | клиент для Windows с портами под Android | поставляет собственную сборку sing-box-lx, запиненную на релизный тег |
 | [LAZEYKA / INCY](https://github.com/reb0oornalexey/LAZEYKA) | десктоп-клиент на Electron | использует ядро на Windows и macOS; на macOS ставит демон `lxd` как LaunchDaemon для режима TUN |
 | [TarnVPN](https://github.com/Amesu-afk/TarnVPN) | Android-клиент (VLESS / REALITY, XHTTP) | построен на sing-box-lx из собственного форка ядра |
@@ -49,7 +66,7 @@
 | [KVT](https://github.com/kostiashkaaa/KVT-client) | клиент для Windows с раздельной маршрутизацией | поставляет запиненный релиз sing-box-lx отдельным бинарём для серверов AmneziaWG |
 | [meshbox](https://github.com/Petrenko-Daniil/meshbox) | движок MeshVPN для клиента и сервера, pre-alpha | встраивает запиненные исходники sing-box-lx со своей серией патчей поверх |
 
-**Скрипты для роутеров**
+### Скрипты для роутеров
 
 | Проект | Что это | Как использует sing-box-lx |
 |---|---|---|
@@ -66,7 +83,7 @@
 | [Observatory / truba-proxy](https://github.com/wvoviiivovw/observatory) | сетевой монитор и прокси-оркестратор для OpenWrt | предлагает sing-box-lx (полная сборка и UPX) как один из движков |
 | [KVN Link](https://github.com/denash-git/KVNLink) | веб-панель для роутеров Keenetic с Entware | ставит, настраивает и обновляет sing-box-lx как своё ядро |
 
-**Инструменты и совместимые реализации**
+### Инструменты и совместимые реализации
 
 | Проект | Что это | Связь с sing-box-lx |
 |---|---|---|
@@ -88,3 +105,147 @@
 | [Throne](https://github.com/throneproj/Throne) | десктоп-клиент на собственном форке sing-box, есть [версия для Android](https://github.com/throneproj/ThroneForAndroid) | это ядро не поставляет; с версии 1.4.7 на десктопе и 2.1.2 на Android импортирует endpoint'ы AmneziaWG в форме sing-box-lx, где ключи AmneziaWG лежат на верхнем уровне endpoint'а, и называет sing-box-lx в исходниках ([десктоп](https://github.com/throneproj/Throne/blob/1.4.7/src/configs/outbounds/wireguard.cpp#L793), [Android](https://github.com/throneproj/ThroneForAndroid/blob/v2.1.2/app/src/main/java/io/nekohasekai/sagernet/outbound/types/WireGuard.kt#L986)): `jc` / `jmin` / `jmax`, `s1`–`s4`, `h1`–`h4`, `i1`–`i5` и набор AmneziaWG 3.x; маскировку `ip` пропускает с предупреждением |
 
 Поставляете это ядро и вас нет в списке? Откройте issue со ссылкой на место, где запинена зависимость.
+
+## Переход клиента с 1.14 на 1.15
+
+Для авторов генераторов конфига и кода, который вызывает API ядра. Линия 1.15 выходит пререлизами `v1.15.0-lx.1-rc.N`; «Latest» остаётся за линией 1.14. В таблицах только то, что клиенту, работающему с 1.14, придётся поменять или что он заметит.
+
+Линии различает `GetVersion`: `apiVersion` равен `4` на 1.14 и `6` на 1.15.
+
+### Конфиг не загружается
+
+| 1.14 | 1.15 | Что сделать клиенту |
+|---|---|---|
+| узлы WARP и MASQUE в `outbounds`, `type: "masque"` | `unknown outbound type: masque`; ядро узел не переводит | писать `masque-client` в `endpoints` с явным `profile: "cloudflare"`; тег можно оставить прежним, группы, правила и `detour` находят endpoint по нему. По ключам: [таблица перехода](protocols-transports.ru.md#310-переход-с-outboundа-masque) |
+| `masque` в `lx.sniff_guard.nodes.outbound_type` | `unknown outbound type "masque"` | `masque-client` |
+| `lx.fast_fail: {"ip_version": …, "allowed_ips": …}` | `lx.fast_fail.ip_version is the form of the 1.14 line; here it is lx.fast_fail.auto.ip_version` | перенести ключи в `auto`: [`lx.fast_fail`](lx-block.ru.md#lxfast_fail--отказ-программе-если-выход-не-довезёт-соединение) |
+| `"tailscale"` в `sniffer` действия `sniff` | `unknown sniffer: tailscale` | `tailscale-disco`: [снифферы](lx-sniff.ru.md#ядро-узнаёт-vpn-туннели-и-звонки) |
+| `fragment: true` и `record_fragment: true` в одном блоке `tls` | `` `fragment` and `record_fragment` are mutually exclusive `` | оставить один метод, см. следующую таблицу |
+
+**Опции, устаревшие в 1.14, останавливают бинарь `sing-box`.** Апстрим удаляет их в 1.16. На 1.14 они дают предупреждение, а на 1.15 `sing-box run`, `check` и `lxd` пишут в журнал ошибку и завершаются, если в окружении нет `ENABLE_DEPRECATED_<ИМЯ>=true`. `check` находит только часть: остальные читаются при старте. В AAR они остаются предупреждениями в `GetDeprecatedNotes`, с пометкой `Impending`. Замены — в [руководстве апстрима по переходу](https://sing-box.sagernet.org/en/docs/migration/).
+
+| Опция | `<ИМЯ>` |
+|---|---|
+| удалённый rule-set с `download_detour` | `LEGACY_RULE_SET_DOWNLOAD_DETOUR` |
+| удалённый rule-set без `http_client`, если в конфиге нет `http_clients` и `route.default_http_client` | `IMPLICIT_DEFAULT_HTTP_CLIENT` |
+| `dns.independent_cache` | `INDEPENDENT_DNS_CACHE` |
+| `store_rdrc` в `cache_file` | `STORE_RDRC` |
+| фильтры по адресу в правилах DNS без сопоставления ответа | `LEGACY_DNS_ADDRESS_FILTER` |
+| `rule_set_ip_cidr_accept_empty` в правиле DNS | `DNS_RULE_RULE_SET_IP_CIDR_ACCEPT_EMPTY` |
+| `strategy` в действии правила DNS | `LEGACY_DNS_RULE_STRATEGY` |
+| `acme` внутри `tls` входящего | `INLINE_ACME_OPTIONS` |
+
+### Конфиг загружается, но работает иначе
+
+| 1.14 | 1.15 | Что сделать клиенту |
+|---|---|---|
+| `stack` у inbound'а `tun`: `system`, `gvisor`, `mixed` | предупреждение об устаревшем ключе; `gvisor` и `mixed` работают на собственном стеке sing-tun, как без ключа; `system` действует | не писать `stack` |
+| пир туннеля открывает соединение к самому устройству: служба на устройстве видит отправителя `127.0.0.1` | без `stack: "system"` служба видит адрес пира в туннеле; решают по-прежнему `route.rules` | разрешить адреса туннеля в службах, которые пускают только `127.0.0.1`: [соединения пира к устройству](../SPECS/TASKS/188-HOST_INGRESS_RULES/SPEC.ru.md) |
+| `fragment: true`, `record_fragment: true` в `tls` | загружаются с предупреждением как `segment` и `record` | `"fragment": "segment"` или `"fragment": "record"`; есть и `disorder`: [фрагментация ClientHello](protocols-transports.ru.md#53-фрагментация-clienthello) |
+| `tls_fragment: true`, `tls_record_fragment: true` в действии правила | то же предупреждение | `"tls_fragment": "segment"` или `"record"` |
+| число в `fallback_delay` действия правила | предупреждение об устаревшей форме | строка длительности, `"300ms"` |
+| `quic_session_receive_window` у outbound'а `naive` | предупреждение об устаревшем ключе | `connection_receive_window` |
+| `"protocol": "tailscale"` в правиле | загружается и никогда не совпадает | `tailscale-disco` |
+| `lx.fast_fail: true` проверяет туннели по их настройкам | ещё включает пробу IPv6 через узел и судит `direct`, `tailscale`, `socks` 4 и узлы, которые не возят UDP; IPv6 через ещё не проверенный узел получает отказ | пробу выключает `"ipv6_probe": false` |
+| `lx.wg.buffers.send_by_mtu` по умолчанию `true` | по умолчанию `false`; появился ключ `receive_copy` | не писать ключи или писать нужное значение: [`lx.wg`](lx-block.ru.md#lxwg--endpointы-wireguard--amneziawg) |
+| `lx.wg.buffers.read_datagram_count` задаёт размер пачки чтения | ничего не делает, предупреждение об устаревшем ключе | убрать ключ |
+| outbound `http` говорит по HTTP/1.1 и возит только TCP | с `tls` сначала предлагает прокси HTTP/2, если не заданы `path` или заголовок `Host`; принимает и UDP и просит у прокси CONNECT-UDP | HTTP/1.1 сохраняет `version: 1`; если прокси не возит UDP — правило `reject` для UDP перед этим узлом |
+
+### API и AAR
+
+| 1.14 | 1.15 | Что сделать клиенту |
+|---|---|---|
+| `SubscribeLog` шлёт готовую строку с цветом, отдельные значения — по запросу (`structured`, `StructuredLog`) | всегда отдельные значения, в `message` один текст; `SubscribeLogRequest` и `StructuredLog` удалены, запрос — `Empty` | собирать строку из полей: [`Log.Message`](lxd-grpc-api.ru.md#справочник-полей-сообщений) |
+| соединений и DNS-запросов, отказанных правилом, в потоке соединений нет | приходят клиенту, который поставил `includeRefused` (`IncludeRefused` в libbox) | обработать новые типы событий: [отказанные соединения](lxd-grpc-api.ru.md#отказанные-соединения-и-dns-запросы) |
+| состояние OpenVPN и OpenConnect — в двух потоках | `SubscribeVPNStatus` на всех, включая IKEv2 и SSTP; по gRPC два старых потока остались, в libbox есть только `SubscribeVPNStatus` | перегенерировать gRPC-клиент из нового прото: сообщения форм входа переименованы в `VPN…` |
+| — | `TailscaleReauthenticate`: новый вход без выхода из сети | по желанию |
+| AAR собирает gomobile: списки — итераторы, объект может быть `null` | AAR собирает sing-ffi: списки — массивы, объекты приходят по значению, у необязательного объекта есть флаг `Has…`; `StringBox` и итераторов нет | переписать вызовы и обработчики; пакет Java прежний, `io.nekohasekai.libbox` |
+| `CommandClientOptions.addCommand(…)` | поле `Commands` | заполнить список |
+| `TunOptions` — интерфейс с геттерами | объект с полями | читать поля в `openTun` |
+| — | в `PlatformInterface` два новых метода, `usePlatformAutoRedirect` и `createAutoRedirect` | реализовать оба; приложение без своего auto-redirect возвращает `false` из первого |
+
+### Сборка ядра
+
+| 1.14 | 1.15 | Что сделать клиенту |
+|---|---|---|
+| теги `with_gvisor` и `http2legacy` | в наборе их нет; новые в бинарях: `with_ikev2`, `with_acme`, `with_ccm`, `with_ocm`, `with_cloudflared`, `with_usbip`; новые в AAR: `with_ikev2`, `with_sstp` | обновить запиненный список тегов: `make -f Makefile.lx lx-print-tags` |
+| `make lib_install`, `make lib_android` | `make -f Makefile.lx lx-libbox`, AAR лежат в `build/ffi/` | апстримная цель `lib_android` осталась, но собирает без тегов форка; [что нужно для сборки](lx-config.ru.md#12-проверка-и-сборка) |
+| пять форк-сабмодулей и пять строк `replace` в `go.mod` | четыре: `submodules/gvisor` нет | программа, которая встраивает ядро как Go-модуль, убирает `replace` на gVisor, а остальные направляет на сабмодули запиненного коммита |
+
+## Что изменилось между пререлизами 1.15
+
+Для тех, кто уже собран с одним пререлизом 1.15 и переходит на следующий.
+
+### `v1.15.0-lx.1-rc.11` после rc.10
+
+Конфиг и API прежние, `apiVersion` — `6`. Изменение касается узлов `masque-client` с `profile: cloudflare`.
+
+| rc.10 | rc.11 | Что сделать клиенту |
+|---|---|---|
+| WARP не принял регистрацию: в `lastError` и в отказе соединению — `remote error: tls: unknown certificate` или `…registration-stale` | один текст на все случаи: `WARP refused the registration: it is deleted, or the key is not its own: <причина>` | искать в `lastError` `WARP refused the registration` и предлагать зарегистрировать устройство заново; прежние тексты, если вы их искали, остались после двоеточия |
+| при таком отказе в `http3Error` — `HTTP/3 unavailable: … registration-stale` | `http3Error` не меняется: HTTP/3 не уступал HTTP/2 | брать причину из `lastError` |
+| WARP ответил по HTTP/3 ошибкой, например 403: попытка не удалась | туннель сразу поднимается по HTTP/2, причина в `http3Error`: `unexpected status: 403 Forbidden` | ничего; пока `state` — `up`, не показывать `http3Error` как сбой |
+
+Один отказ ещё не значит, что регистрации больше нет: ядро продолжает попытки. Прежде чем менять ключи, проверьте, что
+`state` — не `up` и отказ повторяется. С `handshake_detour` перед текстом стоит тег jump-сервера:
+`handshake through <тег>: WARP refused the registration: …` или `handshake detour <тег>: WARP refused the registration: …`.
+[Что видно в журнале](masque-explained.ru.md#34-что-видно-в-журнале).
+
+### `v1.15.0-lx.1-rc.10` после rc.9
+
+В конфиге один новый ключ, `handshake_detour` (ниже); прежние конфиги загружаются. `apiVersion` прежний, `6`.
+
+| rc.9 | rc.10 | Что сделать клиенту |
+|---|---|---|
+| состояние узла WARP видно только в журнале | `GetMasqueStatus(tag)` в gRPC и libbox | показать в карточке узла `masque-client`, поля ниже |
+| соединение через `masque-client`, `openvpn-client`, `openconnect`, `ikev2-client`, `sstp-client`, пока туннель поднимается, сразу получает `endpoint is not ready yet` | соединение ждёт туннель, до 15 с; отказ приходит, когда попытка не удалась или 15 с кончились: [кто и сколько ждёт](lx-connection-path.ru.md#пока-туннель-поднимается-соединение-ждёт) | убрать свою паузу перед первым запросом после старта, если она была; `endpoint is not ready yet` на соединении показывать как ошибку |
+| замер узла-туннеля, который ещё поднимается, возвращает «не готов» | то же; но группа `urltest` проверяет такой узел ещё раз через 5, 15 и 30 секунд, и его задержка появляется в потоке групп | не считать узел мёртвым по первому «не готов»; свой замер (`URLTestOutbound`) повторить самому, ядро его не повторяет |
+| выбор группы после старта и смены сети не меняется до плановой проверки | может смениться через 5, 15 или 30 секунд: [в каких режимах](lx-urltest.ru.md#5-как-группа-проверяет-узлы) | читать выбранный узел из потока групп |
+| WARP ждёт HTTP/3 5 секунд, потом бросает его и идёт по HTTP/2 | через 3 секунды HTTP/2 стартует рядом, туннель поднимает первый ответивший | ничего; версию показывает `transport` |
+| `GetOutboundConfig` у QUIC-узла отдаёт до двух записей изменения `mtu_align` | до трёх: добавилась `disable_chrome_parrot` | не рассчитывать на две записи |
+
+**Поля `GetMasqueStatus`** (в gRPC — с маленькой буквы, `state`; в libbox — `State`, `HTTP3Error`):
+
+| Поле | Что в нём |
+|---|---|
+| `state` | `connecting` — туннель поднимается; `up` — открыт; `down` — попытка не удалась или туннель оборвался, идёт пауза; `asleep` — спит без трафика, проснётся при обращении |
+| `transport`, `connectedSinceUnix` | версия HTTP (`h3`, `h2`, `h1`) и время открытия; заполнены только при `up` |
+| `lastError`, `lastErrorUnix` | последняя ошибка туннеля; после удачного подъёма остаётся, поэтому сравнивайте её время с `connectedSinceUnix` |
+| `http3Error`, `http3ErrorUnix` | почему HTTP/3 уступил HTTP/2, например `HTTP/3 unavailable: no answer in 3s` |
+
+Спрашивайте его, пока открыта карточка узла, и после неудачного замера: `connecting` значит «ещё поднимается», `down` —
+причина в `lastError`. `asleep` — не ошибка. Туннель вызов не открывает и не будит. Подробно —
+[справочник полей](lxd-grpc-api.ru.md#справочник-полей-сообщений).
+
+**Строки журнала**, если клиент их разбирает или показывает:
+
+- причина отката на HTTP/2 — `tunnel established over h2 (h3 failed: HTTP/3 unavailable: no answer in 3s)`:
+  [все строки WARP](masque-explained.ru.md#34-что-видно-в-журнале);
+- `urltest: <группа> <узел> is not ready, rechecks follow`, затем `… is ready: <задержка>` или `… is still not ready, it waits for the next run`;
+- `mtu_align: <узел> chrome parrot turned off: …` и `… chrome parrot packet of … bytes does not fit …`:
+  [размер пакета Hysteria2](lx-block.ru.md#lxdetourmtu_align--выравнивание-mtu-и-размера-пакета-по-пути).
+
+#### Открытие WARP через другой узел: `handshake_detour`
+
+В конфиге один новый ключ, `handshake_detour`; прежние конфиги загружаются. `apiVersion` прежний, `6`.
+
+| rc.9 | rc.10 | Что сделать клиенту |
+|---|---|---|
+| узел WARP даёт страну выхода собственной сети пользователя | с `handshake_detour` на узле `masque-client` туннель открывается через другой узел, jump-сервер, и страна выхода — страна того узла: [как работает и чего стоит](protocols-transports.ru.md#313-открытие-через-другой-узел--handshake_detour) | дать выбор узла в настройках узла WARP; предупредить, что этот узел нужен при каждом открытии туннеля |
+| `GetMasqueStatus` не говорит, через какой узел открыт туннель | поле `handshakeDetour` (в libbox `HandshakeDetour`): тег того узла, пока `state` — `up`; в остальное время и без ключа пусто | показать в карточке узла |
+| туннель открывается около 0,3 с | с ключом около 1 с, на линии, которая не пропускает крупные пакеты, около 3 с, в худшем случае около 10 с; всё это время `state` — `connecting`, неудачная попытка даёт `down` | не принимать долгий `connecting` за отказ |
+
+**Ключ** `handshake_detour` — строка: тег исходящего, группы или endpoint'а того же конфига. Действует только вместе с
+`profile: cloudflare`. Конфиг не загружается, когда:
+
+| Случай | Текст |
+|---|---|
+| нет `profile: cloudflare` | `handshake_detour requires profile: cloudflare` |
+| на том же узле `detour` | `handshake_detour conflicts with detour: the traffic of the node goes directly` |
+| `version` — 1 или 2 | `handshake_detour requires HTTP/3: remove version …` |
+| `server` — адрес IPv6 | `handshake_detour requires an IPv4 server: …` |
+| тег никого не называет | `handshake_detour: unknown outbound/endpoint tag: …` |
+| тег — сам узел, или путь того узла идёт через него | `handshake_detour is the endpoint itself`, `handshake_detour goes through the endpoint itself: a -> b -> warp` |
+
+Удаляя или переименовывая узел, поменяйте его тег и в `handshake_detour`. Что линия не пропускает крупные пакеты, статус не
+показывает, об этом есть строка INFO в журнале. Причины неудачного открытия — в `lastError`.

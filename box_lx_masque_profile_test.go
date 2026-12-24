@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	stdjson "encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sagernet/sing-box/option"
@@ -42,7 +43,7 @@ func TestApplyLXOptionsMASQUEProfile(t *testing.T) {
 	run := runPrePass(t, `{
 		"outbounds": [
 			{"type": "direct", "tag": "direct"},
-			{"type": "hysteria2", "tag": "hy2", "server": "1.2.3.4", "server_port": 443, "password": "x",
+			{"type": "hysteria2", "tag": "hy2", "server": "1.2.3.4", "server_port": 443, "password": "x", "disable_chrome_parrot": true,
 			 "tls": {"enabled": true, "server_name": "a.example"}, "detour": "warp"}
 		],
 		"endpoints": [
@@ -51,7 +52,7 @@ func TestApplyLXOptionsMASQUEProfile(t *testing.T) {
 		]
 	}`)
 	warp := endpointOptions[option.MASQUEClientEndpointOptions](t, run.options, "warp")
-	require.Zero(t, warp.MASQUEClientLXOptions)
+	require.Equal(t, option.MASQUEClientLXOptions{WARP: true}, warp.MASQUEClientLXOptions)
 	require.Equal(t, "cf-connect-ip", warp.Protocol)
 	require.NotEmpty(t, warp.TLS.ClientKey)
 	info, covered := sniffGuardNodeInfo("masque-client", warp)
@@ -93,4 +94,34 @@ func TestApplyLXOptionsMASQUEProfileUnderChain(t *testing.T) {
 	require.Equal(t, "s.example", warp.TLS.ServerName)
 	require.Equal(t, "cf-connect-ip", warp.Protocol)
 	require.NotEmpty(t, warp.TLS.ClientCertificate)
+}
+
+// SPEC 196: a WARP node without mtu runs with 1300; the nodes above count from
+// it, and an alignment below lowers it as a default.
+func TestApplyLXOptionsMASQUEProfileMTU(t *testing.T) {
+	privateKey, publicKey := warpProfileKeys(t)
+	node := func(mtu, extra string) string {
+		return strings.Replace(warpProfileNode(privateKey, publicKey, extra), `, "mtu": 1280`, mtu, 1)
+	}
+	for _, testCase := range []struct {
+		name string
+		mtu  string
+		want uint32
+	}{{"unset", "", 1300}, {"explicit 1280", `, "mtu": 1280`, 1280}} {
+		t.Run(testCase.name, func(t *testing.T) {
+			run := runPrePass(t, `{
+				"outbounds": [
+					{"type": "hysteria2", "tag": "hy4", "server": "1.2.3.4", "server_port": 443, "password": "x", "disable_chrome_parrot": true, "tls": {"enabled": true}, "detour": "warp"},
+					{"type": "hysteria2", "tag": "hy6", "server": "2001:db8::1", "server_port": 443, "password": "x", "disable_chrome_parrot": true, "tls": {"enabled": true}, "detour": "warp"}
+				],
+				"endpoints": [`+node(testCase.mtu, "")+`]
+			}`)
+			require.Equal(t, testCase.want, endpointOptions[option.MASQUEClientEndpointOptions](t, run.options, "warp").MTU)
+			require.EqualValues(t, testCase.want-28, outboundOptions[option.Hysteria2OutboundOptions](t, run.options, "hy4").InitialPacketSize)
+			require.EqualValues(t, testCase.want-48, outboundOptions[option.Hysteria2OutboundOptions](t, run.options, "hy6").InitialPacketSize)
+			content, err := run.effective.Content()
+			require.NoError(t, err)
+			require.EqualValues(t, testCase.want, decodeNodes(t, content)["warp"]["mtu"])
+		})
+	}
 }

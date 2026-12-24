@@ -5,56 +5,21 @@
 > 🧭 **Где что искать.** Документация форка — три уровня, по вопросу читателя:
 > [lx-config](lx-config.ru.md) — что есть в форке и как включить;
 > [protocols-transports](protocols-transports.ru.md) — каждое поле, тип, дефолт, текст ошибки;
-> [xray-protocols-explained](xray-protocols-explained.ru.md), [amneziawg-explained](amneziawg-explained.ru.md) и [masque-explained](masque-explained.ru.md) —
+> [xray-protocols-explained](xray-protocols-explained.ru.md), [amneziawg-explained](amneziawg-explained.ru.md),
+> [masque-explained](masque-explained.ru.md) и [trusttunnel-protocols-explained](trusttunnel-protocols-explained.ru.md) —
 > как устроено, почему, как сделано у нас и чем отличается от ванили.
 
-Справочник по каждому полю downstream-фич протоколов и транспортов
-`sing-box-lx`:
+Справочник описывает каждое поле downstream-фич протоколов и транспортов `sing-box-lx`: тип,
+дефолт, проверку и точный текст ошибки. Дефолты и строки ошибок взяты из option-структур
+(`option/v2ray_xhttp.go`, `option/wireguard_awg.go`, `option/masque_client_lx.go`,
+`option/trusttunnel.go`) и реализаций протоколов.
 
-| Фича | Build tag | Куда крепится | Глава |
-|------|-----------|---------------|-------|
-| **XHTTP** транспорт (Xray "splithttp"/"xhttp") | `with_xhttp` | блок `transport` у VLESS / VMess / Trojan outbound | [§1](#1-xhttp-транспорт) |
-| **AmneziaWG 2.0/3.x** (AWG2, AWG3) обфускация | `with_awg` | промо-поля на `wireguard` endpoint | [§2](#2-amneziawg-203x-awg2-awg3) |
-| **MASQUE** outbound (CONNECT-IP / WARP) | `with_quic` | `outbounds[].type: "masque"` | [§3](#3-masque-outbound-connect-ip--warp) |
-| **REALITY**-клиент (гибридный key share, `key_share`, фрагментация) и **VLESS `encryption`** | — (REALITY внутри `with_utls`) | блок `tls` у TLS-over-TCP outbound; плоское поле `encryption` у `vless` | [§5](#5-reality-и-vless-encryption) |
-| **TrustTunnel** outbound и inbound (протокол AdGuard VPN) | `with_trusttunnel` (+ `with_quic` для HTTP/3), в `LX_TAGS` с lx.21, не в AAR | `outbounds[].type` / `inbounds[].type: "trusttunnel"` | [§6](#6-trusttunnel-outbound-и-inbound) |
-
-[§4](#4-grpc-транспорт) описывает gRPC-транспорт. Он апстримный, а в справочник
-попал из-за одного места с downstream-заметками по совместимости — форм
-`service_name`.
-
-Обзор всех downstream-фич (idle-suspend, DNS-группа, VLESS `encryption`, `lxd`,
-наблюдаемость) и короткие примеры «getting started» — в
-[lx-config.ru.md](lx-config.ru.md). Этот документ — справочник, на который
-ссылается обзор: каждое поле, его тип, дефолт, валидация и точный текст ошибки
-на неверное значение.
-
-Всё здесь взято из option-структур (`option/v2ray_xhttp.go`,
-`option/wireguard_awg.go`, `option/masque_lx.go`) и реализаций протоколов.
-Дефолты и строки ошибок те же, что выдаёт текущее ядро.
-
-> ⚠️ Все ключи / UUID / адреса ниже — плейсхолдеры. Никогда не коммить в
-> репозиторий реальные приватные ключи и pre-shared-ключи.
-
-Desktop/CLI-бинарь несёт все четыре и собирается одной командой:
-
-```bash
-make -f Makefile.lx lx-build
-```
-
-Без тега фичи в сборке нет, и конфиг, который её использует, отвергается при
-загрузке с явной ошибкой. Тихого даунгрейда до простого транспорта нет: он свёл бы
-на нет обфускацию. Тексты ошибок:
-
-- XHTTP без `with_xhttp` → `XHTTP transport requires the with_xhttp build tag`
-- AWG-поле без `with_awg` → `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg`
-- `masque` outbound без `with_quic` → тип `masque` не зарегистрирован (`unknown outbound type: masque`)
-- `trusttunnel` без `with_trusttunnel` → `trusttunnel is not included in this build, rebuild with -tags with_trusttunnel` (только в своей сборке без тега: `lx-build` несёт его с lx.21, Android AAR — нет; какие сборки несут TrustTunnel — в [§6](#6-trusttunnel-outbound-и-inbound))
-
----
+Обзор всех фич форка (idle-suspend, DNS-группа, `lxd`, наблюдаемость) с короткими примерами — в
+[lx-config.ru.md](lx-config.ru.md).
 
 ## Оглавление
 
+- [Фичи и build-теги](#фичи-и-build-теги)
 - [1. XHTTP транспорт](#1-xhttp-транспорт)
   - [1.1 Режимы](#11-режимы)
   - [1.2 Основные поля (v1)](#12-основные-поля-v1)
@@ -67,6 +32,7 @@ make -f Makefile.lx lx-build
   - [1.9 Формы записи диапазонов](#19-формы-записи-диапазонов)
   - [1.10 Примеры](#110-примеры)
   - [1.11 Диагностика](#111-диагностика)
+  - [1.12 Ошибки валидации (дословно)](#112-ошибки-валидации-дословно)
 - [2. AmneziaWG 2.0/3.x (AWG2, AWG3)](#2-amneziawg-203x-awg2-awg3)
   - [2.1 Модель: AWG1 vs AWG2 vs AWG3](#21-модель-awg1-vs-awg2-vs-awg3)
   - [2.2 Junk- и signature-поля](#22-junk--и-signature-поля)
@@ -78,20 +44,20 @@ make -f Makefile.lx lx-build
   - [2.8 Примеры](#28-примеры)
   - [2.9 Ошибки валидации (дословно)](#29-ошибки-валидации-дословно)
   - [2.10 AWG 3.x: защита заголовка, паддинг, хвосты, тайминги](#210-awg-3x-защита-заголовка-паддинг-хвосты-тайминги)
-- [3. MASQUE outbound (CONNECT-IP / WARP)](#3-masque-outbound-connect-ip--warp)
+- [3. MASQUE (CONNECT-IP / WARP)](#3-masque-connect-ip--warp)
   - [3.1 Что это](#31-что-это)
-  - [3.2 Поля, специфичные для MASQUE](#32-поля-специфичные-для-masque)
-  - [3.3 Наследуемые DialerOptions](#33-наследуемые-dialeroptions)
-  - [3.4 Профили — что переключает `profile`](#34-профили--что-переключает-profile)
+  - [3.2 Ключи форка](#32-ключи-форка)
+  - [3.3 Апстримные ключи](#33-апстримные-ключи)
+  - [3.4 Что подставляет профиль `cloudflare`](#34-что-подставляет-профиль-cloudflare)
   - [3.5 Ключевой материал и форматы значений](#35-ключевой-материал-и-форматы-значений)
   - [3.6 Стратегия SNI](#36-стратегия-sni)
-  - [3.7 `vhttp`: auto / h3 / h2](#37-vhttp-auto--h3--h2)
-  - [3.8 Idle-suspend и keepalive](#38-idle-suspend-и-keepalive)
+  - [3.7 Версия HTTP](#37-версия-http)
+  - [3.8 Сон и keepalive](#38-сон-и-keepalive)
   - [3.9 Валидация при старте (fail-fast)](#39-валидация-при-старте-fail-fast)
-  - [3.10 Миграция со старой схемы](#310-миграция-со-старой-схемы)
+  - [3.10 Переход с outbound'а `masque`](#310-переход-с-outboundа-masque)
   - [3.11 Примеры](#311-примеры)
   - [3.12 Частые грабли](#312-частые-грабли)
-  - [3.13 Endpoint `masque-client`](#313-endpoint-masque-client)
+  - [3.13 Открытие через другой узел — `handshake_detour`](#313-открытие-через-другой-узел--handshake_detour)
 - [4. gRPC-транспорт](#4-grpc-транспорт)
   - [4.1 `service_name`: формы Xray](#41-service_name-формы-xray)
 - [5. REALITY и VLESS `encryption`](#5-reality-и-vless-encryption)
@@ -115,6 +81,37 @@ make -f Makefile.lx lx-build
 
 ---
 
+## Фичи и build-теги
+
+| Фича | Build tag | Куда крепится | Глава |
+|------|-----------|---------------|-------|
+| **XHTTP** транспорт (Xray "splithttp"/"xhttp") | `with_xhttp` | блок `transport` у VLESS / VMess / Trojan outbound | [§1](#1-xhttp-транспорт) |
+| **AmneziaWG 2.0/3.x** (AWG2, AWG3) обфускация | `with_awg` | промо-поля на `wireguard` endpoint | [§2](#2-amneziawg-203x-awg2-awg3) |
+| **MASQUE** (CONNECT-IP / WARP): профиль WARP, меньшие сегменты TCP по IPv6 и сон для апстримного endpoint'а | — (HTTP/3 требует `with_quic`, он есть в `LX_TAGS`) | `endpoints[].type: "masque-client"` | [§3](#3-masque-connect-ip--warp) |
+| **REALITY**-клиент (гибридный key share, `key_share`, фрагментация) и **VLESS `encryption`** | — (REALITY внутри `with_utls`) | блок `tls` у TLS-over-TCP outbound; плоское поле `encryption` у `vless` | [§5](#5-reality-и-vless-encryption) |
+| **TrustTunnel** outbound и inbound (протокол AdGuard VPN) | `with_trusttunnel` (+ `with_quic` для HTTP/3); есть в `LX_TAGS` и в AAR | `outbounds[].type` / `inbounds[].type: "trusttunnel"` | [§6](#6-trusttunnel-outbound-и-inbound) |
+
+[§4](#4-grpc-транспорт) описывает апстримный gRPC-транспорт: форк добавил в нём формы
+`service_name`, совместимые с Xray.
+
+Ключи, UUID и адреса в примерах — плейсхолдеры.
+
+Desktop/CLI-бинарь несёт все фичи таблицы и собирается одной командой:
+
+```bash
+make -f Makefile.lx lx-build
+```
+
+Без тега фичи в сборке нет, и конфиг, который её использует, отвергается с ошибкой.
+Тихого даунгрейда до простого транспорта нет: он снял бы обфускацию. Тексты ошибок:
+
+- XHTTP без `with_xhttp` → `create client transport: xhttp: unknown transport type: xhttp`
+- AWG-поле без `with_awg` → `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg`
+- `trusttunnel` без `with_trusttunnel` →
+  `trusttunnel is not included in this build, rebuild with -tags with_trusttunnel`
+
+---
+
 # 1. XHTTP транспорт
 
 > 🧭 Как XHTTP устроен, почему так и как сделан в форке — [xray-protocols-explained §4](xray-protocols-explained.ru.md#4-xhttp); диагностика по симптому — там же, [§4.6](xray-protocols-explained.ru.md#46-расхождение-с-сервером-проявляется-тишиной-а-не-ошибкой). Здесь — только поля, дефолты и ошибки.
@@ -127,10 +124,9 @@ Reality. XTLS-Vision поверх XHTTP работает только вмест
 VLESS-outbound'а: тогда Vision опирается на слой шифрования, а не на TLS
 транспорта, как в Xray.
 
-JSON-ключи в snake_case — как в stream settings Xray, sing-box-extended и остальном
-sing-box. Когда все поля ниже на дефолтах, форма на проводе байт-в-байт совпадает с
-v1-клиентом, проверенным вживую. Существующие конфиги это не затрагивает: каждое
-v2-поле включается явно (opt-in).
+JSON-ключи — в snake_case, как в sing-box-extended и остальном sing-box. Поля с пометкой v2 в
+заголовке раздела включаются явно; без них действуют дефолты Xray.
+Реализован только клиент: inbound с транспортом `xhttp` не загружается.
 
 ## 1.1 Режимы
 
@@ -138,13 +134,12 @@ v2-поле включается явно (opt-in).
 
 | Режим | Форма |
 |-------|-------|
-| `auto` (деф) | резолвится в `stream-one` на Reality TLS, иначе в `packet-up` — то же правило, что применяет Xray |
+| `auto` (дефолт) | резолвится в `stream-one` на Reality TLS, иначе в `packet-up` — то же правило, что применяет Xray |
 | `packet-up` | отдельный GET download-поток + последовательные POST upload-пакеты |
 | `stream-up` | один стримовый POST upload + отдельный GET download-поток |
 | `stream-one` | один двунаправленный HTTP-поток (тело запроса вверх, тело ответа вниз) — ближайший аналог httpupgrade |
 
-Оставляй `mode` на `auto`, пока сервер не документирует иное. Задавай явно, только
-если знаешь, чего сервер ждёт.
+Оставляйте `mode` на `auto`. Задавайте явно, если сервер настроен на конкретный режим.
 
 ### Версия HTTP
 
@@ -162,13 +157,12 @@ Xray (`decideHTTPVersion`). Все режимы работают на всех �
 | вкл | выкл | любой другой один элемент | HTTP/2 | TCP + TLS, ALPN как в конфиге |
 
 - Элемент сравнивается точно (`h3`, `http/1.1`).
-- **HTTP/3** требует сборки с `with_quic` (у всех поставляемых сборок он есть);
-  без него конфиг с `alpn: ["h3"]` не грузится. QUIC-рукопожатие идёт с профилем
-  Chrome. `utls.fingerprint` на HTTP/3 не применяется: при загрузке выходит
-  предупреждение, конфиг грузится, Xray ведёт себя так же. С `disable_sni` профиль
-  Chrome для этого узла выключается, тоже с предупреждением. ECH на HTTP/3 не
-  поддержан: конфиг грузится, dial узла отвечает ошибкой. Трафик HTTP/3 идёт по
-  UDP через тот же `detour`.
+- **HTTP/3** требует сборки с `with_quic` (у всех поставляемых сборок он есть); без него конфиг с
+  `alpn: ["h3"]` не грузится ([§1.12](#112-ошибки-валидации-дословно)). QUIC-рукопожатие идёт с
+  профилем Chrome. `utls.fingerprint` на HTTP/3 не применяется: при загрузке выходит предупреждение,
+  конфиг грузится, Xray ведёт себя так же. С `disable_sni` профиль Chrome для этого узла
+  выключается, тоже с предупреждением. ECH на HTTP/3 не поддержан: конфиг грузится, дозвон узла
+  отвечает ошибкой. Трафик HTTP/3 идёт по UDP через тот же `detour`.
 - **HTTP/1.1**: долгие запросы (download-GET, потоковый POST) идут каждый по своему
   соединению с `Connection: close`. Upload-POST'ы `packet-up` переиспользуют
   keep-alive-соединения.
@@ -184,15 +178,15 @@ Xray (`decideHTTPVersion`). Все режимы работают на всех �
 
 ## 1.2 Основные поля (v1)
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `type` | string | — | селектор — должен быть `"xhttp"` |
 | `mode` | string | `auto` | см. [§1.1](#11-режимы) |
-| `host` | string | TLS SNI / адрес сервера | переопределяет HTTP-заголовок `Host` |
-| `path` | string | `""` (корень) | префикс пути запроса; session id (и, для `packet-up`, upload sequence number) добавляются сегментами пути, когда их placement = `path` |
-| `headers` | object | — | доп. заголовки запроса на каждом XHTTP-запросе |
-| `x_padding_bytes` | string-диапазон | `"100-1000"` | включительный диапазон длины значения паддинга в байтах (`"min-max"` или одно int). Задаёт и длину legacy Referer `x_padding`, и длину паддинга в obfs-режиме |
-| `no_grpc_header` | bool | `false` | не слать заголовок `Content-Type: application/grpc`, который стримовые режимы (`stream-one`, `stream-up`) шлют по умолчанию; аналог `NoGRPCHeader` Xray. Reverse-прокси и CDN включают стриминг ответа без буферизации по gRPC-типу, и без этого заголовка dial `stream-one` может висеть до таймаута. Не включай, если сервер не отвергает gRPC-тип |
+| `host` | string | `Host` из `headers`, иначе TLS SNI, иначе адрес сервера | HTTP-заголовок `Host` |
+| `path` | string | `""` (корень) | префикс пути запроса; session id (и, для `packet-up`, upload sequence number) добавляются сегментами пути, когда их placement = `path`. Всё после первого `?` уходит строкой запроса без изменений |
+| `headers` | object | набор Chrome | заголовки каждого XHTTP-запроса. Без `User-Agent` или с `User-Agent: chrome` клиент добавляет заголовки `fetch()` из Chrome (`User-Agent`, `Sec-CH-UA*`, `Sec-Fetch-*`, `Accept` и другие), заданные тобой не перезаписывает. `User-Agent: golang` оставляет дефолт Go, любой другой уходит как написан, и набор Chrome не добавляется |
+| `x_padding_bytes` | string-диапазон | `"100-1000"` | включительный диапазон длины значения паддинга в байтах. Задаёт и длину legacy Referer `x_padding`, и длину паддинга в obfs-режиме |
+| `no_grpc_header` | bool | `false` | не слать заголовок `Content-Type: application/grpc`, который стримовые режимы (`stream-one`, `stream-up`) шлют по умолчанию; аналог `NoGRPCHeader` Xray. Reverse-прокси и CDN включают стриминг ответа без буферизации по gRPC-типу, и без этого заголовка дозвон `stream-one` может висеть до таймаута. Не включайте, если сервер не отвергает gRPC-тип |
 
 ## 1.3 Размещение session / seq (v2)
 
@@ -200,7 +194,7 @@ Xray (`decideHTTPVersion`). Все режимы работают на всех �
 Session id опознаёт логическое соединение между расщеплёнными upload- и
 download-потоками. Seq упорядочивает upload-POST-ы.
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `session_placement` | string | `path` | `path` \| `query` \| `header` \| `cookie` |
 | `session_key` | string | `X-Session` (header) / `x_session` (query\|cookie) | имя, несущее session id при placement ≠ `path`; не используется для `path` |
@@ -213,7 +207,7 @@ download-потоками. Seq упорядочивает upload-POST-ы.
 его же шлёт ненастроенный Xray. `session_table` и `session_length` заменяют его
 случайной строкой нужного вида: `"session_table": "Base62"` с
 `"session_length": "16-32"` даёт `k7Qm2XpR9vLdA3wZ`. Так из URL уходит узнаваемый
-отпечаток UUID, поэтому подбирай форму под сервис, который имитируешь.
+отпечаток UUID, поэтому подбирайте форму под сервис, который имитируете.
 
 Имена предопределённых алфавитов регистрозависимы, наборы байт-в-байт как у Xray:
 `hex`, `HEX`, `number`, `alphabet`, `Alphabet`, `ALPHABET`, `base36`, `BASE36`,
@@ -229,20 +223,20 @@ download-потоками. Seq упорядочивает upload-POST-ы.
 В Xray эти поля зовутся `sessionIDTable` / `sessionIDLength`.
 
 > ⚠️ Когда session id и seq оба на `path` (дефолт), session id добавляется первым
-> сегментом, а seq вторым, и сервер разбирает путь в этом порядке. Не меняй их
+> сегментом, а seq вторым, и сервер разбирает путь в этом порядке. Не меняйте их
 > местами вручную.
 
 ## 1.4 Размещение uplink-данных (v2, packet-up)
 
-Куда идёт upload-payload. Значения `header` и `cookie` допустимы только в режиме
-`packet-up`, в другом режиме они дают ошибку при загрузке.
+Куда идёт upload-payload. Значения `header` и `cookie` допустимы только при явном
+`mode: packet-up`; в другом режиме, включая `auto`, они дают ошибку при загрузке.
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `uplink_data_placement` | string | `auto` | `body` \| `auto` (== body) \| `header` \| `cookie`. `header`/`cookie` несут payload как `base64.RawURLEncoding`, нарезанный на заголовки `<key>-<i>` / cookie `<key>_<i>` |
 | `uplink_data_key` | string | `X-Data` (header/auto) / `x_data` (cookie) | базовое имя для нарезанного header/cookie-payload; `""` для body |
 | `uplink_chunk_size` | string-диапазон | cookie `2048-3072`, header `3000-4000`, иначе `= sc_max_each_post_bytes` | `"min-max"` диапазон (в base64-символах) каждого чанка; минимум прижимается к 64 |
-| `uplink_http_method` | string | `POST` | HTTP-метод для upload-запросов (download всегда GET); приводится к верхнему регистру. `GET` допустим только в `packet-up` |
+| `uplink_http_method` | string | `POST` | HTTP-метод для upload-запросов (download всегда GET); приводится к верхнему регистру. `GET` действует только при явном `mode: packet-up`; в другом режиме клиент пишет предупреждение и берёт `POST` |
 
 ## 1.5 X-Padding обфускация (v2)
 
@@ -252,7 +246,7 @@ download-потоками. Seq упорядочивает upload-POST-ы.
 ([§1.2](#12-основные-поля-v1)), а поля ниже выбирают, куда и как кладутся байты
 паддинга.
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `x_padding_obfs_mode` | bool | `false` | главный переключатель. `false` → legacy Referer `x_padding`. `true` → настраиваемое семейство `x_padding_*` ниже |
 | `x_padding_placement` | string | `queryInHeader` | `cookie` \| `header` \| `query` \| `queryInHeader` |
@@ -262,35 +256,40 @@ download-потоками. Seq упорядочивает upload-POST-ы.
 
 ## 1.6 Тюнинг packet-up (v2)
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `sc_max_each_post_bytes` | string-диапазон | `"1000000-1000000"` | `"min-max"` диапазон, ограничивающий один upload-POST (порог расщепления) |
 | `sc_min_posts_interval_ms` | string-диапазон | `"30-30"` | `"min-max"` anti-burst задержка между последовательными POST-ами, в мс |
 
+Следующий POST не ждёт ответа на предыдущий: без ответа могут быть до 16 POST-ов одного потока,
+на HTTP/1.1 — один.
+
 ## 1.7 Переиспользование соединений — `xmux`
 
-Без пула каждый XHTTP-поток проходит полный handshake TCP + TLS (+ REALITY). `xmux`
-переиспользует HTTP-соединения, и этого же ждут Xray-серверы: клиент применяет
-секцию `xmux` из подписки так, как задумал автор сервера.
+Без пула каждый XHTTP-поток проходит полное рукопожатие TCP + TLS (+ REALITY). `xmux`
+переиспользует HTTP-соединения. Клиент применяет секцию `xmux` из подписки так же, как Xray.
 
-Пул включён всегда, как в Xray-core: секция `xmux`, которой нет или которая `nil`,
-включает XMUX с Xray-совместимыми дефолтами. Дефолты действуют, только если секция
-отсутствует или полностью пуста. Секция хотя бы с одним полем берётся как есть.
+Пул включён всегда, как в Xray-core. Дефолты таблицы действуют, только если секция `xmux`
+отсутствует или полностью пуста. Секция хотя бы с одним полем берётся как есть: незаданный
+диапазон в ней означает «без ограничения».
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `xmux.max_concurrency` | диапазон | unlimited | сколько потоков могут делить одно HTTP-соединение. Взаимоисключимо с `max_connections` |
 | `xmux.max_connections` | диапазон | `3-3` | сколько соединений держит пул; ниже этого числа новое соединение открывается всегда. Взаимоисключимо с `max_concurrency` |
 | `xmux.c_max_reuse_times` | диапазон | unlimited | сколько раз соединение может быть выдано под новый поток, прежде чем выйдет в отставку |
 | `xmux.h_max_request_times` | диапазон | `600-900` | сколько HTTP-запросов может пройти через соединение до отставки. Считает запросы, не потоки — в `packet-up` один поток шлёт много upload-POST-ов |
 | `xmux.h_max_reusable_secs` | диапазон | `1800-3000` | как долго соединение остаётся переиспользуемым, в секундах |
-| `xmux.h_keep_alive_period` | int (секунды) | `0` = деф | Период keep-alive. HTTP/2: период ping (`ReadIdleTimeout` транспорта), `0` = без пингов. HTTP/3: QUIC keep-alive, `0` = 10 с. На HTTP/1.1 не действует. Отрицательное отключает keep-alive. Простое целое, не диапазон, как в референсной реализации |
+| `xmux.h_keep_alive_period` | int (секунды) | `0` = 45 с на HTTP/2, 10 с на HTTP/3 | Период keep-alive: ping на HTTP/2, QUIC keep-alive на HTTP/3. На HTTP/1.1 не действует. Отрицательное отключает keep-alive. Целое число, не диапазон |
 
-Каждый диапазон роллится один раз, а не на каждый запрос. Менеджер роллит
-`max_concurrency` и `max_connections` при построении, каждое соединение роллит свои
-reuse-лимиты при создании. Соединение на пределе выходит в отставку, но не рвётся,
-пока его используют потоки: закрытие ждёт завершения последнего. Реализован только
-клиент: серверная половина и секция `download` вне области.
+Значение из диапазона выбирается один раз, а не на каждый запрос: `max_concurrency` и
+`max_connections` — при создании пула, лимиты переиспользования — при открытии каждого
+соединения. Соединение на пределе выходит в отставку, но не рвётся,
+пока его используют потоки: закрытие ждёт завершения последнего. Секция `download` не
+поддержана.
+
+Три отказа потока подряд выводят соединение из пула. Если пул после этого пуст, новое
+соединение открывается с паузой: от 100 мс, с удвоением до 3 с; первый успех её сбрасывает.
 
 ## 1.8 Принятые-но-игнорируемые поля
 
@@ -299,22 +298,23 @@ reuse-лимиты при создании. Соединение на преде
 
 | Ключ | Зачем существует |
 |------|------------------|
-| `sc_max_concurrent_posts` | legacy-ручка Xray (убрана из текущего Xray-core); текущий Xray сериализует до одного тела POST в полёте, как наш последовательный upload |
+| `sc_max_concurrent_posts` | legacy-ручка Xray (убрана из текущего Xray-core); текущий Xray и наш клиент начинают следующий POST, когда отправлено тело предыдущего |
 | `server_max_header_bytes` | только сервер (`http.Server.MaxHeaderBytes`) |
 | `no_sse_header` | только сервер (опустить `Content-Type: text/event-stream` на stream-down ответе); клиент никогда не смотрит `Content-Type` |
 | `sc_max_buffered_posts` | только сервер (глубина буфера переупорядочивания upload) |
-| `sc_stream_up_server_secs` | только сервер ("min-max" интервал keepalive-паддинга на stream-up ответе). Клиент не снимает серверный keepalive-паддинг из stream-up download — проверяй против целевого сервера, если он его шлёт |
+| `sc_stream_up_server_secs` | только сервер ("min-max" интервал keepalive-паддинга на stream-up ответе). Клиент не вырезает этот паддинг из stream-up download |
 
 ## 1.9 Формы записи диапазонов
 
-Каждое поле, помеченное «диапазон» (`x_padding_bytes`, `uplink_chunk_size`, `sc_*`,
-все `xmux.*` кроме `h_keep_alive_period`), принимает три формы:
+Формы зависят от поля:
 
-- строка `"min-max"` — `"600-900"`
-- одно целое — `4` (эквивалент `4-4`) или `"4000"`
-- двухэлементный JSON-массив — `[600, 900]` (для конфигов под Xray / sing-box-extended)
+| Поля | Строка `"600-900"` | Строка `"4000"` (= `4000-4000`) | Число `4000` | Массив `[600, 900]` |
+|---|---|---|---|---|
+| `x_padding_bytes`, `session_length`, `uplink_chunk_size`, `sc_max_each_post_bytes`, `sc_min_posts_interval_ms` | да | да | нет, ошибка загрузки | нет, ошибка загрузки |
+| `xmux.*`, кроме `h_keep_alive_period` | да | да | да | да |
 
-Пустое значение означает дефолт из таблицы поля.
+Массив и число у `xmux` приняты ради конфигов, написанных под Xray и sing-box-extended.
+Пустая строка означает дефолт из таблицы поля.
 
 ## 1.10 Примеры
 
@@ -394,18 +394,35 @@ reuse-лимиты при создании. Соединение на преде
 }
 ```
 
-С выключенным `x_padding_obfs_mode` (дефолт) паддинг идёт как `x_padding=<zeros>`
-в заголовке `Referer` — это дефолтное размещение Xray. Формат проверен вживую на
-сервере Xray (3x-ui). Сервер проверяет длину `x_padding` (дефолт 100–1000) и без
-неё отвечает `400`. Версии Xray клиента и сервера всё равно должны совпадать: XHTTP
-быстро меняется.
+С выключенным `x_padding_obfs_mode` (дефолт) паддинг идёт как `x_padding=<нули>`
+в заголовке `Referer` — это дефолтное размещение Xray. Сервер Xray проверяет длину
+`x_padding` (дефолт 100–1000) и без неё отвечает `400`. Формат проверен на живом
+сервере Xray (3x-ui).
 
 ## 1.11 Диагностика
 
-Диагностика по симптому — в объясняющем документе:
-[xray-protocols-explained §4.6 «Грабли, на которых соединение молчит»](xray-protocols-explained.ru.md#46-расхождение-с-сервером-проявляется-тишиной-а-не-ошибкой).
-Здесь — только поля: таблицы выше и принятые-но-игнорируемые поля
-([§1.8](#18-принятые-но-игнорируемые-поля)).
+Диагностика по симптому — в объясняющем документе: [xray-protocols-explained §4.6 «Расхождение с
+сервером проявляется тишиной, а не
+ошибкой»](xray-protocols-explained.ru.md#46-расхождение-с-сервером-проявляется-тишиной-а-не-ошибкой).
+Поле, которое принято, но ни на что не влияет, ищи в [§1.8](#18-принятые-но-игнорируемые-поля).
+
+## 1.12 Ошибки валидации (дословно)
+
+Перед каждым текстом outbound добавляет `create client transport: xhttp: `.
+
+| Конфиг | Ошибка |
+|--------|--------|
+| `mode` не из набора | `v2ray-xhttp: unknown mode: X` |
+| `session_placement`, `seq_placement`, `uplink_data_placement` или `x_padding_placement` не из набора | `v2ray-xhttp: unsupported session_placement: X` (называется поле) |
+| `x_padding_method` не из набора | `v2ray-xhttp: unknown x_padding_method: X` |
+| `uplink_data_placement: header` / `cookie` не в `packet-up` | `v2ray-xhttp: uplink_data_placement can be header only in packet-up mode` |
+| `session_table` без `session_length` или наоборот | `v2ray-xhttp: session_table and session_length must be set together` |
+| `session_table` с не-ASCII символами | `v2ray-xhttp: session_table must be ASCII` |
+| нижняя граница `session_length` не больше 0 | `v2ray-xhttp: session_length floor must be above 0` |
+| пространство session id меньше 2^31 | `v2ray-xhttp: session_table/session_length yield fewer than 2147483648 possible ids (alphabet 16 chars ^ min length 4); widen either to avoid session collisions` |
+| `max_connections` вместе с `max_concurrency` | `v2ray-xhttp: xmux.max_connections cannot be specified together with xmux.max_concurrency` |
+| диапазон не из чисел | `parse x_padding_bytes: …`, `parse x_padding_bytes min: …` / `max: …` (называется поле) |
+| `alpn: ["h3"]` в сборке без `with_quic` | `v2ray-xhttp: HTTP/3 (tls.alpn ["h3"]) requires the with_quic build tag` |
 
 ---
 
@@ -421,7 +438,7 @@ AWG — это WireGuard с обфускацией против DPI: AWG2 мен
 для `awg-quick`. С `with_awg` поля передаются в device. Конфиг без единого
 AWG-поля — обычный WireGuard endpoint, байт-в-байт как в апстриме.
 
-Рантайм — на `Leadaxe/wireguard-go` (sagernet/wireguard-go + AmneziaWG-обфускация,
+Рантайм — на `Leadaxe/wireguard-go-awg2-lx` (sagernet/wireguard-go + AmneziaWG-обфускация,
 подключён через сабмодуль `submodules/wireguard-go`).
 
 ## 2.1 Модель: AWG1 vs AWG2 vs AWG3
@@ -434,19 +451,20 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
 
 Что каждый слой делает с пакетами и зачем — [amneziawg-explained §0–§4](amneziawg-explained.ru.md#0-awg-добавляет-к-wireguard-три-слоя-обфускации).
 
-Параметры AmneziaWG на клиенте и сервере должны совпадать: junk и I-пакеты задаёт
-конфигурация, стороны их не согласовывают. Задавай их из одного `awg.conf` на обоих
-концах.
+На клиенте и сервере должны совпадать `s1`–`s4`, `h1`–`h4` и `header_protection_key`: по ним
+приёмник разбирает пакет, а стороны их не согласовывают. `jc`/`jmin`/`jmax`, `i1`–`i5` и
+клиентские поля AWG3 действуют только на своей стороне. Проще всего брать все значения из одного
+`awg.conf`.
 
 ## 2.2 Junk- и signature-поля
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
-| `jc` | int | `0` (unset) | число junk-пакетов, отправляемых до handshake |
-| `jmin` | int | `0` | минимальный размер этих junk-пакетов |
-| `jmax` | int | `0` | максимальный размер этих junk-пакетов. Держи ниже реального path MTU, расчёт — в [§2.6](#26-бюджет-mtu) |
-| `s1` | int | `0` | junk перед handshake-сообщением INIT |
-| `s2` | int | `0` | junk перед handshake-сообщением RESPONSE |
+| `jc` | int | `0` (не задан) | число junk-пакетов, отправляемых до рукопожатия |
+| `jmin` | int | `0` | минимальный размер этих junk-пакетов; не больше `jmax`, иначе ошибка загрузки |
+| `jmax` | int | `0` | максимальный размер этих junk-пакетов. Держите ниже path MTU, расчёт — в [§2.6](#26-бюджет-mtu) |
+| `s1` | int | `0` | junk перед сообщением рукопожатия INIT |
+| `s2` | int | `0` | junk перед сообщением рукопожатия RESPONSE |
 | `s3` | int | `0` | параметр размера junk из AWG 2.0; паддит только сообщения cookie-reply и на MTU не влияет |
 | `s4` | int | `0` | параметр размера junk из AWG 2.0; добавляется перед каждым transport (data) сообщением, поэтому требует пониженного [MTU](#26-бюджет-mtu) |
 
@@ -457,41 +475,41 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
 
 | Ключ | Тип | Смысл |
 |------|-----|-------|
-| `h1` | int \| `"min-max"` string | magic для типа сообщения 1 (деф `1`) |
-| `h2` | int \| `"min-max"` string | magic для типа сообщения 2 (деф `2`) |
-| `h3` | int \| `"min-max"` string | magic для типа сообщения 3 (деф `3`) |
-| `h4` | int \| `"min-max"` string | magic для типа сообщения 4 (деф `4`) |
+| `h1` | int \| `"min-max"` string | magic для типа сообщения 1 (дефолт `1`) |
+| `h2` | int \| `"min-max"` string | magic для типа сообщения 2 (дефолт `2`) |
+| `h3` | int \| `"min-max"` string | magic для типа сообщения 3 (дефолт `3`) |
+| `h4` | int \| `"min-max"` string | magic для типа сообщения 4 (дефолт `4`) |
 
 - Одно `uint32` (`1234567890`, стиль AWG 1.x) фиксирует значение.
 - Строка-диапазон (`"43613244-384550127"`, диапазонные заголовки AWG 2.0)
   заставляет device выбирать случайное значение из диапазона на каждое сообщение.
 - `0` или `""` = unset, считается WireGuard-дефолтом `1`/`2`/`3`/`4`. Простое
   число `N` эквивалентно диапазону `"N-N"`.
-- При сериализации одиночное значение маршалится обратно в JSON-число, и только
-  диапазон становится JSON-строкой. Так тип совпадает со старым полем `uint32`.
+- Когда ядро отдаёт конфиг обратно, одиночное значение — JSON-число, диапазон —
+  JSON-строка.
 
 > ⚠️ Четыре диапазона не должны перекрываться; unset-заголовок считается своим
 > WireGuard-дефолтом. Иначе device отвергает конфиг с `headers must not overlap`.
-> Задавай все четыре вместе, как это делают AWG2-экспорты.
+> Задавайте все четыре вместе, как это делают AWG2-экспорты.
 
 ## 2.4 CPS-декои `i1`–`i5` и формат тегов
 
 `i1`–`i5` — пакеты-приманки Controlled Packet Sequence (CPS) из AWG 2.0; они
-уходят по порядку до handshake. Это регистрозависимые строки в формате тегов, они
+уходят по порядку до рукопожатия. Это регистрозависимые строки в формате тегов, они
 соответствуют 1:1 ключам `i1`..`i5` amneziawg-go.
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
-| `i1` … `i5` | string | `""` | CPS-пакеты-приманки, шлются по порядку. `i1` обычно имитирует реальный протокол (например QUIC/STUN-заголовок) и взаимоисключим с сахаром [`id`/`ip`/`ib`](#25-сахар-маскировки-id--ip--ib) |
+| `i1` … `i5` | string | `""` | CPS-пакеты-приманки, шлются по порядку. `i1` обычно имитирует известный протокол (заголовок QUIC или STUN) и взаимоисключим с сахаром [`id`/`ip`/`ib`](#25-сахар-маскировки-id--ip--ib) |
 
-**Формат тегов** (ключевые слова строчными, регистр и порядок важны):
+Формат тегов: имена строчными, регистр и порядок важны, неизвестный тег — ошибка.
 
 | Тег | Выдаёт |
 |-----|--------|
 | `<b 0xHEX>` | статические байты (литеральный hex) |
-| `<t>` | timestamp |
+| `<t>` | текущее время, Unix-секунды, 4 байта |
 | `<r N>` | N случайных байт |
-| `<rc N>` | N случайных символов |
+| `<rc N>` | N случайных латинских букв |
 | `<rd N>` | N случайных цифр |
 
 Пример: `"i1": "<b 0x000100002112a442><r 12>"` — статический 8-байтовый префикс, за
@@ -501,51 +519,48 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
 
 Вместо CPS-строки `i1`, написанной руками, маскировку можно объявить тремя ключами:
 домен, протокол и браузер. Имена ключей те же, что у
-[WireSock Secure Connect](https://www.wiresock.net/). Устройство само генерирует из
-них декой `i1`.
+[WireSock Secure Connect](https://www.wiresock.net/). Ядро само генерирует из них декой
+на месте `i1`.
 
 | Ключ | Тип | Смысл |
 |------|-----|-------|
-| `id` | string | Домен маскировки: хост, который выглядит обычным для твоего региона, напр. `www.google.com`. Строгий LDH-хост. Вшивается в декой для `ip=quic` (как SNI в ClientHello), `ip=dns` (как QNAME) и `ip=sip` (как host); `ip=stun` некуда нести имя хоста, и он его игнорирует. Обязателен только для `quic`; для `dns`/`sip` без `id` генерируется псевдо-имя. Заданное значение всегда проходит LDH-проверку: значения с инъекцией отвергаются |
+| `id` | string | Домен маскировки: хост, который выглядит обычным для вашего региона, напр. `www.google.com`. Строгий LDH-хост. Вшивается в декой для `ip=quic` (как SNI в ClientHello), `ip=dns` (как QNAME) и `ip=sip` (как домен вызывающего); `ip=stun` некуда нести имя хоста, и он его игнорирует. Обязателен только для `quic`; для `dns`/`sip` без `id` генерируется псевдо-имя. Заданное значение всегда проходит LDH-проверку: значения с инъекцией отвергаются |
 | `ip` | string | Протокол маскировки: `quic` \| `dns` \| `stun` \| `sip` |
-| `ib` | string | Браузер маскировки: `chrome` \| `firefox` \| `curl`; `chrome-full` не для клиентских интерфейсов. Только при `ip=quic`. Задаёт TLS-отпечаток ClientHello и раскладку фреймов Initial (подробности — в описании `quic` ниже) |
+| `ib` | string | Браузер маскировки: `chrome` \| `chrome-full` \| `firefox` \| `curl`. Только при `ip=quic`. Задаёт TLS-отпечаток ClientHello и раскладку фреймов Initial (подробности — в описании `quic` ниже). Для обычного узла берите `chrome`: датаграмма `chrome-full` длиннее MTU |
 
-Декой уходит до handshake, как написанный руками `i1`. Каждый профиль — пакет в
-форме своего протокола, который клиент шлёт первым. Формы взяты из
-open-source-референса WireSock, но вместо серверного ответа устройство шлёт
-клиентский запрос — тот, что peer отправляет первым:
+Декой уходит до рукопожатия, как написанный руками `i1`. Каждый профиль — запрос, с которого
+клиент своего протокола начинает обмен:
 
-- **`quic`** — QUIC Initial ([RFC 9001](https://www.rfc-editor.org/rfc/rfc9001)) с целым ClientHello: SNI — твой `id`,
+- **`quic`** — QUIC Initial ([RFC 9001](https://www.rfc-editor.org/rfc/rfc9001)) с целым ClientHello: SNI — ваш `id`,
   отпечаток — браузера из `ib`, фреймы разложены как у его стека:
-  - `chrome` — Chrome 155 без PQ key_share, 1250 байт, ClientHello порезан на 2–11
-    CRYPTO с 2–10 PING и PADDING вразброс (`QuicChaosProtector`);
+  - `chrome` — Chrome 155 без PQ key_share, 1250 байт, ClientHello разрезан
+    на CRYPTO-фреймы 2–10 раз в случайных местах, с 2–10 PING и PADDING вразброс (`QuicChaosProtector`);
   - `chrome-full` — Chrome 155 с `X25519MLKEM768`, один Initial ~2 КБ больше MTU
     (два IP-фрагмента);
   - `firefox` и `curl`/пусто — один CRYPTO плюс PADDING.
 
-  Раскладка и DCID/random новые на каждый вызов, поэтому общей для пользователей
-  сигнатуры нет. `ip=quic` эмитит один Initial в `i1`. По полевым прогонам
-  ClientHello, размазанный по нескольким Initial, на пути к WARP отбрасывается, а
-  порядок фреймов внутри одного пакета значения не имеет. Декой из простого QUIC
-  short header не проходил.
-- **`dns`** — клиентский DNS query (QR=0, QTYPE HTTPS/тип 65) с QNAME = твой `id` и
+  Ядро собирает новый Initial на каждое рукопожатие: раскладка, DCID и random всякий раз
+  другие, поэтому общей для пользователей сигнатуры нет. Initial всегда один: по полевым
+  прогонам ClientHello, размазанный по нескольким Initial, на пути к WARP отбрасывается, а
+  порядок фреймов внутри одного пакета значения не имеет.
+- **`dns`** — клиентский DNS query (QR=0, QTYPE HTTPS/тип 65) с QNAME = ваш `id` и
   обычной EDNS OPT-записью без опций. Так выглядит запрос stub-резолвера.
 - **`stun`** — WebRTC/ICE STUN Binding Request (magic cookie + USERNAME +
   ICE-CONTROLLING + PRIORITY + SOFTWARE + MESSAGE-INTEGRITY + FINGERPRINT). Это
-  клиентский connectivity-check: ICE-агент легитимно шлёт его первым.
+  проверка связности, с которой начинает ICE-агент.
 - **`sip`** — SIP INVITE request без тела (`i1`: request-line + Via /
   Max-Forwards / To / From / Call-ID / CSeq / Contact + `Content-Type:
-  application/sdp` и `Content-Length: 0`, без SDP-тела). Host — твой `id` или
-  сгенерированный псевдо-host, имена пользователей — произносимые псевдо-имена.
-  `i2` остаётся пустым: `100 Trying` — ответ сервера, а не пакет клиента.
+  application/sdp` и `Content-Length: 0`, без SDP-тела). `id` — домен вызывающего в
+  `From`, `Via`, `Call-ID` и `Contact`; без `id` ядро его сочиняет. Домен вызываемого и имена
+  пользователей всегда сгенерированы. `i2` профиль не занимает.
 
-**Куда `id` попадает на провод:**
+Куда `id` попадает на провод:
 
 | `ip` | декой | `id` виден посреднику? |
 |------|-------|---------------------|
-| `quic` | фрагментированный QUIC Initial, `id` = SNI | да: DPI, расшифровывающий Initial (ключи выводятся из DCID), прочтёт `id`, если соберёт фреймы по порядку |
+| `quic` | QUIC Initial, `id` = SNI | да: DPI, расшифровывающий Initial (ключи выводятся из DCID), прочтёт `id`, если соберёт фреймы по порядку |
 | `dns` | EDNS query (QR=0), `id` = QNAME | да, открытым текстом |
-| `sip` | SIP INVITE, `id` = host в URI | да (когда задан), открытым текстом |
+| `sip` | SIP INVITE, `id` = домен вызывающего | да (когда задан), открытым текстом |
 | `stun` | STUN Binding Request | нет: в STUN нет поля под имя хоста |
 
 Какой профиль выбирать и почему на устройстве прошёл только `quic` —
@@ -554,23 +569,24 @@ open-source-референса WireSock, но вместо серверного 
 ### Заметки и ограничения
 
 - `id`/`ip`/`ib` и явный `i1` взаимоисключимы: конфиг с обоими отвергается.
-- `ib` выбирает TLS-отпечаток декоя. `chrome`/`firefox` эмитят браузерный
-  ClientHello только в сборках с поддержкой TLS-мимикрии; `curl` и отсутствующий
-  `ib` дают generic ClientHello. Без этой поддержки браузерные профили откатываются
-  к generic.
-- Полевой статус: `ip=quic` проверен на устройстве против LTE-DPI. Для
-  `dns`/`stun`/`sip` подтверждены приём движком, структурная валидность и
-  `sing-box check`; полевой A/B не проводился.
+- Браузерный ClientHello у `chrome`, `chrome-full` и `firefox` требует сборки с
+  `with_utls` (тег есть в `LX_TAGS` и в AAR). Без тега они шлют тот же ClientHello без
+  отпечатка браузера, что `curl` и пустой `ib`.
+- Для Cloudflare WARP берите `ip=quic`: на устройстве в LTE через DPI прошёл только он, а
+  `dns`, `stun` и `sip` упёрлись в таймаут.
+- Если endpoint идёт через `detour` на релей, который сниффит SNI, релей может увести весь поток на
+  домен из `id`. Защита — секция `quic` блока
+  [`lx.sniff_guard`](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni).
 
-📖 [Подробные примеры](../SPECS/TASKS/009-WIRESOCK_MASQUERADE_PROFILES/EXAMPLES.ru.md) —
-полные конфиги по каждому профилю (включая Cloudflare WARP), генерируемый CPS для
-каждого и дословные ошибки валидации.
+> 📖 [Подробные примеры](../SPECS/TASKS/009-WIRESOCK_MASQUERADE_PROFILES/EXAMPLES.ru.md) —
+> полные конфиги по каждому профилю (включая Cloudflare WARP), генерируемый CPS для
+> каждого и дословные ошибки валидации.
 
 ## 2.6 Бюджет MTU
 
 `s4` добавляет junk перед каждым transport-пакетом, поэтому AWG-endpoint требует
 `mtu` ниже, чем обычный WireGuard. `s3` паддит только cookie-reply и на бюджет не
-влияет. Слишком большой `mtu` не мешает хендшейку, но ломает передачу данных:
+влияет. Слишком большой `mtu` не мешает рукопожатию, но ломает передачу данных:
 
 ```
 peer(…) - received handshake response
@@ -593,10 +609,10 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
   считается от консервативных 1492 (PPPoE): `mtu ≤ 1492 − 28 − 32 − S4`. Туннель всё
   равно грузится.
 - Внешний сокет не форсит DF: негабаритная внешняя датаграмма IP-фрагментируется, а
-  не дропается. На этом работают вложенные туннели (`masque`/`wireguard`/AWG через
-  `detour`). DF на конкретном endpoint включает `"udp_fragment": false`. Корректный
-  `mtu` всё равно лучше: фрагментация — страховка.
-- `jmax` держи ниже path MTU: junk-пакет длиннее MTU фрагментируется, и узкие пути
+  не дропается. На этом работают вложенные туннели (`masque-client`/`wireguard`/AWG через
+  `detour`). DF на конкретном endpoint включает `"udp_fragment": false`. `mtu` в пределах
+  бюджета лучше: часть путей фрагменты роняет.
+- `jmax` держите ниже path MTU: junk-пакет длиннее MTU фрагментируется, и узкие пути
   роняют фрагменты.
 
 Почему так и как это выглядит для пользователя —
@@ -610,8 +626,8 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 |-------------------|------|
 | `[Interface] PrivateKey / Address / MTU` | корень endpoint `private_key` / `address` / `mtu` |
 | `[Interface] Jc / Jmin / Jmax / S1–S4 / I1–I5` | корень endpoint `jc` / `jmin` / `jmax` / `s1`–`s4` / `i1`–`i5` |
-| `[Interface] H1 = N` | корень endpoint `"h1": N` (JSON-**число**) |
-| `[Interface] H1 = N-M` (AWG2-экспорт) | корень endpoint `"h1": "N-M"` (JSON-**строка**, дословно) |
+| `[Interface] H1 = N` | корень endpoint `"h1": N` (JSON-число) |
+| `[Interface] H1 = N-M` (AWG2-экспорт) | корень endpoint `"h1": "N-M"` (JSON-строка, дословно) |
 | `[Interface] HeaderProtectionKey = <base64>` (AWG3) | корень endpoint `"header_protection_key": "<base64>"` (дословно) |
 | `[Interface] ContentPaddingAddition / RekeyAfterTime / RekeyTimeout / RejectAfterTime / KeepaliveTimeout / MaxHandshakeAttempts = N-M` (AWG3) | корень endpoint `content_padding_addition` / `rekey_after_time` / `rekey_timeout` / `reject_after_time` / `keepalive_timeout` / `max_handshake_attempts` — строка `"N-M"` (или число `N`) |
 | `[Interface] RandomTrailers / DisableCookies = on` (AWG3) | корень endpoint `"random_trailers": true` / `"disable_cookies": true` |
@@ -619,7 +635,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 | `[Peer] Endpoint host:port` | `peers[0].address` + `peers[0].port` |
 | `[Peer] AllowedIPs / PersistentKeepalive` | `peers[0].allowed_ips` / `persistent_keepalive_interval` (`N` или `"N-M"` для AWG3-диапазона) |
 
-Если `awg.conf` опускает `MTU` или ставит WireGuard-дефолт `1420`, понизь его для AWG2
+Если `awg.conf` опускает `MTU` или ставит WireGuard-дефолт `1420`, понизьте его для AWG2
 по бюджету из [§2.6](#26-бюджет-mtu).
 
 Экспорт `vpn://` приложения Amnezia несёт те же ключи (`awg` → `last_config` →
@@ -663,7 +679,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 
 ### AmneziaWG 3.1 endpoint (экспорт `amnezia-awg2`, `protocol_version` 3.1)
 
-Полный набор параметров живого AWG 3.1-сервера, скопированный 1:1 из его `.conf`.
+Полный набор параметров живого AWG 3.1-сервера из его `.conf`; ключи и адрес сервера заменены.
 `H1`–`H4` остаются дефолтами WireGuard: при защите заголовка слово типа и так
 замаскировано. Конфиг проверен end-to-end против этого сервера.
 
@@ -692,7 +708,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 
   "peers": [
     {
-      "address": "77.239.123.44",
+      "address": "203.0.113.30",
       "port": 30565,
       "public_key": "<server-public-key-base64>",
       "pre_shared_key": "<preshared-key-base64>",
@@ -723,6 +739,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 | Конфиг | Ошибка |
 |--------|--------|
 | любое AWG-поле, собрано без `with_awg` | `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg` |
+| `jmin` больше `jmax` | `amneziawg: jmin (70) must be <= jmax (40)` |
 | диапазонные `h1`–`h4`, которые пересекаются | `headers must not overlap` |
 | `i1` вместе с `id`/`ip`/`ib` | `amneziawg: id/ip/ib masquerade conflicts with an explicit i1; use one or the other` |
 | `id`/`ib` заданы, `ip` нет | `amneziawg: ip (masquerade protocol) is required when id/ib is set; one of quic\|dns\|stun\|sip` |
@@ -730,7 +747,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 | `ip=quic` без `id` | `amneziawg: id (masquerade domain) is required for ip=quic (it becomes the ClientHello SNI)` |
 | `ip=dns` / `ip=sip` / `ip=stun` без `id` | не ошибка: для `dns`/`sip` генерируется псевдо-имя, `stun` имя не нужно |
 | домен с `\r\n` / `;` / `@` / пробелом | `amneziawg: invalid masquerade domain "...": illegal character (only a-z A-Z 0-9 - _ allowed)` |
-| `ib` не из набора | `amneziawg: unknown masquerade browser "safari"; one of chrome\|firefox\|curl` |
+| `ib` не из набора | `amneziawg: unknown masquerade browser "safari"; one of chrome\|chrome-full\|firefox\|curl` |
 | `ib` с `ip≠quic` | `amneziawg: ib (browser) is only meaningful with ip=quic, got ip="dns"` |
 | `header_protection_key` при любом из `s1`–`s4` меньше 12 | `amneziawg: s4=8 is too short for header_protection_key: each of s1-s4 must be at least 12 bytes (the padding carries the header cipher nonce)` |
 | `header_protection_key` не base64 / не 32 байта / все нули | `amneziawg: decode header_protection_key (expected base64, as printed by \`awg genkey\`)` / `… must decode to 32 bytes, got N` / `… is all zeros (the device treats that as "off"); omit the field instead` |
@@ -740,7 +757,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 Домен проходит строгую LDH-проверку, как SNI у WireSock: метки из
 `a-z A-Z 0-9 - _`, ≤63 байт, без дефиса по краям; всё имя ≤253, без точки в начале;
 одна точка в конце допускается. Домен попадает в текст SIP и в DNS QNAME, поэтому
-управляющие байты и метасимволы отвергаются: это защита от инъекции.
+управляющие байты и метасимволы отвергаются: они позволили бы вписать в пакет чужие заголовки.
 
 ## 2.10 AWG 3.x: защита заголовка, паддинг, хвосты, тайминги
 
@@ -750,130 +767,134 @@ AmneziaWG 3.0 (amneziawg-go v3.0.0, tools v3.0.20260730) и 3.1 (v3.1.2026081x)
 `amnezia-awg2` с `protocol_version: "3.1"` экспортирует этот набор.
 
 AmneziaWG делит параметры на серверные и клиентские. Серверный параметр обязан
-совпадать на обоих концах: при расхождении хендшейк молча не проходит. Клиентский
+совпадать на обоих концах: при расхождении рукопожатие молча не проходит. Клиентский
 задаёт локальное поведение, серверу он безразличен. Серверный здесь только
-`header_protection_key`, остальные клиентские. Значения клиентских всё равно копируй
+`header_protection_key`, остальные клиентские. Значения клиентских всё равно копируйте
 с сервера: они подобраны вместе.
 
-| Ключ | Тип | Дефолт | Сторона | Смысл |
+| Ключ | Тип | По умолчанию | Сторона | Смысл |
 |------|-----|--------|---------|-------|
-| `header_protection_key` | base64-строка (32 байта, `awg genkey`) | `""` (выкл) | **сервер** | Шифрует низкоэнтропийный заголовок каждого пакета: у handshake-сообщения — всё сообщение, у data-пакета — 16-байтный заголовок (тип, receiver index, счётчик). Шифр — ChaCha20 с этим ключом; nonce на датаграмму — первые 12 байт случайного паддинга сообщения, поэтому каждый из `s1`–`s4` должен быть ≥ 12. При включённой защите magic-значения `h1`–`h4` теряют смысл (слово типа на проводе случайно), и AWG3-экспорты оставляют их `1`–`4`. |
+| `header_protection_key` | base64-строка (32 байта, `awg genkey`) | `""` (выкл) | сервер | Шифрует низкоэнтропийный заголовок каждого пакета: у сообщения рукопожатия — всё сообщение, у data-пакета — 16-байтный заголовок (тип, receiver index, счётчик). Шифр — ChaCha20 с этим ключом; nonce на датаграмму — первые 12 байт случайного паддинга сообщения, поэтому каждый из `s1`–`s4` должен быть ≥ 12. При включённой защите magic-значения `h1`–`h4` теряют смысл (слово типа на проводе случайно), и AWG3-экспорты оставляют их `1`–`4`. |
 | `content_padding_addition` | int \| `"min-max"` | `""` (выкл) | клиент | Дополнительные нулевые байты в plaintext каждого data-пакета (внутри AEAD, на проводе случайны). Число выбирается из диапазона на каждый пакет вместо выравнивания WireGuard по 16. Добавка ограничена так, чтобы датаграмма не превысила самую большую уже виденную на пути этого пира («UDP-окно», старт 500 Б). Пакет на полный MTU добавки не получает. |
-| `random_trailers` | bool | `false` | клиент | Хвост случайной длины из случайных байтов после каждого handshake-сообщения (init/response/cookie). Если не задан `content_padding_addition`, такой же хвост по правилу UDP-окна идёт внутри data-пакетов. Так ни у одного вида сообщения нет фиксированного размера. Приёмник принимает handshake-датаграммы длиннее ожидаемого и отбрасывает хвост. |
+| `random_trailers` | bool | `false` | клиент | Хвост случайной длины из случайных байтов после каждого сообщения рукопожатия (init/response/cookie). Если не задан `content_padding_addition`, такой же хвост по правилу UDP-окна идёт внутри data-пакетов. Так ни у одного вида сообщения нет фиксированного размера. Приёмник принимает датаграммы рукопожатия длиннее ожидаемого и отбрасывает хвост. |
 | `disable_cookies` | bool | `false` | клиент | Никогда не слать cookie reply и пропускать under-load-гейт mac2, который бы его потребовал (у cookie-обмена узнаваемая форма). |
-| `rekey_after_time` | int \| `"min-max"` секунд | `""` (WireGuard 120) | клиент | Когда инициатор начинает свежий хендшейк. Выбирается из диапазона при каждой проверке. |
-| `rekey_timeout` | int \| `"min-max"` секунд | `""` (WireGuard 5) | клиент | Интервал между повторами хендшейка; джиттер к нему добавляется. Минимум диапазона — пол между двумя инициациями. |
+| `rekey_after_time` | int \| `"min-max"` секунд | `""` (WireGuard 120) | клиент | Когда инициатор начинает новое рукопожатие. Выбирается из диапазона при каждой проверке. |
+| `rekey_timeout` | int \| `"min-max"` секунд | `""` (WireGuard 5) | клиент | Интервал между повторами рукопожатия; джиттер к нему добавляется. Минимум диапазона — пол между двумя инициациями. |
 | `reject_after_time` | int \| `"min-max"` секунд | `""` (WireGuard 180) | клиент | После этого ключевая пара отвергается. Там, где протокол не должен рано выбрасывать ключи, берётся максимум диапазона. |
 | `keepalive_timeout` | int \| `"min-max"` секунд | `""` (WireGuard 10) | клиент | Пассивный keepalive после принятых данных. |
-| `max_handshake_attempts` | int \| `"min-max"` | `""` (WireGuard 18) | клиент | Повторы до отказа от цикла хендшейка; после отказа срабатывает self-heal rebind. Перевыбирается на каждый цикл. |
+| `max_handshake_attempts` | int \| `"min-max"` | `""` (WireGuard 18) | клиент | Повторы до отказа от цикла рукопожатий; после отказа срабатывает self-heal rebind. Перевыбирается на каждый цикл. |
 | `peers[].persistent_keepalive_interval` | int \| `"min-max"` секунд | `0` (выкл) | клиент | Число WireGuard или AWG3-диапазон, перевыбираемый при каждом взводе. |
 
 Замечания:
 
-- Nonce защиты заголовка берётся из паддинга, поэтому на handshake обычного размера
+- Nonce защиты заголовка берётся из паддинга, поэтому на рукопожатие обычного размера
   (`s1`=0) ключ применить нельзя. Такой конфиг отвергают и проверка конфига
   ([§2.9](#29-ошибки-валидации-дословно)), и устройство.
 - `content_padding_addition` и `random_trailers` увеличивают пакеты, но бюджет MTU из
   [§2.6](#26-бюджет-mtu) от этого не меняется: кламп по UDP-окну держит добавки в
-  размерах, которые путь уже пропускал. `mtu` держи на значении, рекомендованном
+  размерах, которые путь уже пропускал. `mtu` держите на значении, рекомендованном
   сервером (`1376` в экспорте Amnezia).
 - `random_trailers` расширяет классификацию на приёме: датаграммы длиннее
-  `s1`+148 / `s2`+92 / `s3`+64 тоже пробуются как handshake по слову типа. Наш
+  `s1`+148 / `s2`+92 / `s3`+64 тоже пробуются как рукопожатие по слову типа. Наш
   приёмник к ложным совпадениям невосприимчив, а приёмник сервера — референсный.
-  Поэтому не сочетай `random_trailers` с широкими диапазонами `h1`–`h4`: uplink будет
+  Поэтому не сочетайте `random_trailers` с широкими диапазонами `h1`–`h4`: uplink будет
   терять пакеты. Механика —
   [amneziawg-explained §6.3](amneziawg-explained.ru.md#63-приём-сначала-ищет-живой-receiver-index).
-- Тайминги не обязаны совпадать с сервером. Несогласованные значения, например
-  `rekey_after_time` выше `reject_after_time`, заставят туннель дёргаться. Копируй
-  экспорт сервера.
-- Всё это байт-совместимо с amneziawg-go v3.1 (коммит `b5928ef`, 2026-08-28): та же
-  раскладка nonce/keystream, тот же порядок классификации, те же правила
-  паддинга/хвостов. Проверено против живого сервера `protocol_version 3.1` —
-  [защита заголовка и тайминги AWG3](../SPECS/TASKS/080-AWG3_HEADER_PROTECTION_TIMINGS/SPEC.ru.md).
+- Тайминги не обязаны совпадать с сервером. Несогласованные между собой
+  значения рвут туннель: `rekey_after_time` выше `reject_after_time` отвергает ключи раньше,
+  чем начинается новое рукопожатие. Копируйте экспорт сервера.
+- Формат на проводе байт в байт совпадает с amneziawg-go v3.1 (коммит `b5928ef`, 2026-08-28):
+  раскладка nonce и keystream, правила паддинга и хвостов. Проверено против живого сервера
+  `protocol_version 3.1` — [защита заголовка и тайминги
+  AWG3](../SPECS/TASKS/080-AWG3_HEADER_PROTECTION_TIMINGS/SPEC.ru.md).
 
 ---
 
-# 3. MASQUE outbound (CONNECT-IP / WARP)
+# 3. MASQUE (CONNECT-IP / WARP)
 
-> 📖 Как устроен MASQUE и почему значения по умолчанию такие — [masque-explained.ru.md](masque-explained.ru.md). Здесь — только поля, дефолты и ошибки.
+> 🧭 Как устроен MASQUE и почему значения по умолчанию такие — [masque-explained](masque-explained.ru.md); типичные отказы — там же, [§9](masque-explained.ru.md#9-типовые-сбои). Здесь — только поля, дефолты и ошибки.
 
 ## 3.1 Что это
 
-`masque` outbound переносит целые IP-пакеты поверх HTTP/3 или HTTP/2 через CONNECT-IP ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)),
-в первую очередь для Cloudflare WARP. Сборка требует `with_quic`, он есть в дефолтных `LX_TAGS`.
-На линии 1.15 userspace-стек — generic stack device апстрима (`transport/device`), без GRO перед
-ним. Ключи и адреса ядро берёт готовыми из конфига: устройство регистрирует
-клиент.
+Endpoint `masque-client` переносит целые IP-пакеты поверх HTTP/3 или HTTP/2 через CONNECT-IP
+([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)), в первую очередь для Cloudflare WARP. Сам endpoint апстримный (sing-box 1.15), как
+и парный `masque-server`; форк добавляет к клиенту четыре ключа для WARP, меньшие сегменты TCP по IPv6 на узких путях и сон по простою. HTTP/3
+требует `with_quic`, он есть в дефолтных `LX_TAGS`; сборка без него работает по HTTP/2 ([§3.7](#37-версия-http)). Ключи и адреса ядро берёт готовыми из конфига:
+устройство регистрирует клиент.
 
-> ⚠️ Блок `dns` верхнего уровня обязателен: outbound разрешает домены через DNS-роутер. Без
-> блока доменный трафик через туннель не идёт (`masque: no DNS router available to resolve …`).
+Узел пишется в `endpoints`. Его тег работает в маршрутах, группах и `detour` как тег обычного узла.
 
-> ⚠️ HTTP-версию задаёт `vhttp`; ключ `network` снят в lx.18 (`unknown field "network"`).
-> Плоские TLS-поля принимаются с предупреждением — [таблица миграции](#310-миграция-со-старой-схемы).
+> ⚠️ Outbound'а `masque` в ядре нет: конфиг с `"type": "masque"` не загружается
+> (`unknown outbound type: masque`). Как переписать узел — [§3.10](#310-переход-с-outboundа-masque).
 
-## 3.2 Поля, специфичные для MASQUE
+## 3.2 Ключи форка
 
 | Ключ | Тип | Обязат. | Дефолт | Смысл |
 |------|-----|---------|--------|-------|
-| `type` | string | ✅ | — | всегда `"masque"` |
-| `tag` | string | ✅ | — | имя outbound (для route/групп) |
-| `server` | string | ✅ | — | IP/хост WARP endpoint |
-| `server_port` | uint16 | ✅ | — | порт (обычно 443) |
-| `profile` | string | — | `cloudflare` | `cloudflare` \| `standard` (см. [§3.4](#34-профили--что-переключает-profile)) |
-| `vhttp` | string | — | `auto` | HTTP-версия, которая несёт CONNECT-IP: `auto` (сначала h3; если QUIC-хендшейк не завершился за 3 с — фолбэк на h2) \| `h3` (QUIC) \| `h2` (HTTP/2, TCP:443). На `standard` дефолт молча означает `h3`: h2-ноги там нет. Список tcp/udp — это `network_list`, как везде |
-| `private_key` | string (base64) | ✅¹ | — | клиентский EC private key, DER (`x509.ParseECPrivateKey`) |
-| `public_key` | string (base64) | ✅¹ | — | PKIX public key endpoint, DER (`x509.ParsePKIXPublicKey`, ECDSA) |
-| `ip` | string (CIDR) | ✅² | — | локальный IPv4 внутри туннеля; голый адрес → `/32` |
-| `ipv6` | string (CIDR) | ✅² | — | локальный IPv6 внутри туннеля; голый адрес → `/128` |
-| `tls` | object | — | — | стандартный outbound-блок TLS — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Тот же контейнер, что у любого TLS-outbound. Masque игнорирует на любом `vhttp`, с одной строкой предупреждения на узел: `alpn` (ALPN следует за `vhttp`), `utls`, `reality`, `ech`, `kernel_tx`, `kernel_rx` и `engine`, отличный от `go`; узел поднимается так, будто их нет |
-| `uri` | string | — | по профилю³ | CONNECT-IP request URI |
-| `mtu` | int | — | `1280` | MTU userspace-стека. На `h2` максимум `16000` (один IP-пакет = один HTTP/2 DATA frame). Узлы над masque (через `detour`, группу или на позиции `chain`) получают размер пакета под этот `mtu` автоматически: у туннелей — `mtu`, у hysteria2/tuic/hysteria — `initial_packet_size` и выключенный PMTUD (при 1280: 1232 для IPv6-сервера, 1252 для IPv4; [lx-block.ru.md](lx-block.ru.md#lxdetourmtu_align--выравнивание-mtu-и-размера-пакета-по-пути)). Внешний QUIC к серверу стартует с `mtu + 51` (кламп 1200…1452) |
-| `idle_timeout` | duration | — | наследует `lx.masque.idle_timeout`, иначе выкл | suspend туннеля после простоя (освобождает userspace-стек, насосы и QUIC keepalive); следующий dial его пересобирает. Отсутствие ключа → глобальный `lx.masque.idle_timeout` ([lx-block.ru.md](lx-block.ru.md)); явный `0` или отрицательное держат узел поднятым при любом глобальном значении; включает только положительное значение |
-| `keep_alive_period` | duration | — | `30s` | QUIC keepalive (только h3). Отрицательное значение отключает |
-| `network_list` | list | — | tcp+udp | L4-протоколы, идущие через туннель |
+| `profile` | string | — | нет | `cloudflare` подставляет апстримные ключи, нужные WARP ([§3.4](#34-что-подставляет-профиль-cloudflare)). Без ключа поведение апстримное. Любое другое значение — ошибка загрузки |
+| `private_key` | string (base64) | с профилем | — | клиентский EC private key, DER. Из него при загрузке выпускается клиентский сертификат |
+| `public_key` | string (base64) | с профилем | — | PKIX public key сервера, DER, ECDSA. По нему проверяется подлинность сервера |
+| `handshake_detour` | string | — | нет | тег узла, через который открывается туннель; трафик потом идёт напрямую, а страна выхода — страна этого узла ([§3.13](#313-открытие-через-другой-узел--handshake_detour)). Только с `profile: cloudflare` |
 
-¹ Обязательны для `profile=cloudflare`; опциональны для `standard`.
-² Обязателен хотя бы один из `ip`/`ipv6`.
-³ Дефолты по профилю — см. [§3.4](#34-профили--что-переключает-profile).
+`private_key` и `public_key` без `profile: cloudflare` — ошибка загрузки. Сон по простою и очередь приёма задаются вне узла:
+`lx.masque.idle_timeout` ([§3.8](#38-сон-и-keepalive)) и `lx.masque.receive_queue` ([§3.7](#37-версия-http)).
 
-## 3.3 Наследуемые DialerOptions
+## 3.3 Апстримные ключи
 
-MASQUE встраивает стандартные sing-box `DialerOptions`, применяемые к исходящему dial
-к WARP endpoint. Все опциональны:
+| Ключ | Тип | Дефолт | Смысл |
+|------|-----|--------|-------|
+| `type` | string | — | всегда `"masque-client"` |
+| `tag` | string | — | имя узла (для route/групп/`detour`) |
+| `server` | string | — | IP/хост сервера |
+| `server_port` | uint16 | — | порт (обычно 443) |
+| `address` | prefix или список | назначает сервер | адреса клиента внутри туннеля. С `profile: cloudflare` обязателен: WARP адреса не присылает |
+| `version` | int | `3` | версия HTTP, с которой клиент начинает: `3`, `2` или `1` ([§3.7](#37-версия-http)) |
+| `disable_version_fallback` | bool | `false` | запретить откат на версию ниже. С `version: 3` h2 не стартует и рядом с молчащим h3 ([§3.7](#37-версия-http)) |
+| `protocol` | string | `connect-ip` | токен протокола в запросе CONNECT |
+| `http2_connect_mode` | string | `extended` | `extended` — Extended CONNECT, `plain` — обычный CONNECT на HTTP/2 |
+| `capsule_include_context_id` | bool | — | включать ли context ID в капсулы на потоке |
+| `path` | string | `/.well-known/masque/ip/{target}/{ipproto}/` | путь запроса |
+| `headers` | object | — | дополнительные заголовки запроса; `Host` задаёт authority |
+| `username`, `password` | string | — | авторизация на своём сервере |
+| `tls` | object | — | стандартный TLS-блок: `enabled`, `server_name`, `insecure`, `disable_sni`, `fragment`, `client_certificate`, `client_key`, `certificate_public_key_sha256` и остальные |
+| `mtu` | uint32 | с `profile: cloudflare` — `1300`, без профиля — `1280` | MTU userspace-стека. Узлы над endpoint'ом (через `detour`, группу или на позиции `chain`) получают размер пакета под этот `mtu` автоматически: у туннелей — `mtu`, у hysteria2/tuic/hysteria — `initial_packet_size` и выключенный PMTUD (при 1300: 1252 для IPv6-сервера, 1272 для IPv4; у hysteria2 с маскировкой под Chrome, она включена по умолчанию, — 1230 и 1250; [lx-block.ru.md](lx-block.ru.md#lxdetourmtu_align--выравнивание-mtu-и-размера-пакета-по-пути)). Внешний QUIC к серверу стартует с `mtu + 51`. По HTTP/3 MTU туннеля не больше 1408, и размер для узлов сверху считается не больше чем от 1408, если `version` не `2` и не `1` ([§3.7](#37-версия-http)) |
+| `keep_alive_period` | duration | `10s` | период keepalive; профиль `cloudflare` ставит `30s` |
+| `on_demand` | bool | `false` | ставить туннель на паузу, пока на endpoint ничего не ссылается в маршрутизации; поднимать при обращении |
+| `advertise_routes` | список prefix | — | маршруты, которые клиент объявляет серверу |
+| `udp_timeout` | duration | — | срок жизни UDP-сессии в стеке |
+| `system`, `name` | bool, string | `false`, — | системный интерфейс вместо userspace-стека и его имя |
+| `udp_mapping`, `udp_filtering`, `udp_nat_max` | | — | поведение UDP NAT стека |
 
-| Ключ | Тип | Смысл |
-|------|-----|-------|
-| `detour` | string | пустить dial к endpoint через другой outbound (вложенные туннели) |
-| `bind_interface` | string | привязать к сетевому интерфейсу |
-| `inet4_bind_address` / `inet6_bind_address` | addr | исходящий bind-адрес |
-| `routing_mark` | int | fwmark (Linux) |
-| `reuse_addr` | bool | SO_REUSEADDR |
-| `connect_timeout` | duration | таймаут установки соединения |
-| `tcp_fast_open` | bool | TFO (актуально на `h2`) |
-| `domain_resolver` | object | какой DNS резолвит `server`, если он домен |
-| `domain_strategy` | string | `prefer_ipv4` \| `prefer_ipv6` \| `ipv4_only` \| `ipv6_only` |
-| `fallback_delay` | duration | задержка happy-eyeballs |
-| `network_strategy` / `network_type` / `fallback_network_type` | | мульти-сетевые стратегии |
+Плюс стандартные `DialerOptions` для соединения с сервером: `detour`, `bind_interface`,
+`inet4_bind_address` / `inet6_bind_address`, `routing_mark`, `reuse_addr`, `connect_timeout`,
+`tcp_fast_open`, `domain_resolver`, `domain_strategy`, `fallback_delay`, `network_strategy` /
+`network_type` / `fallback_network_type`, `udp_fragment`. Полный перечень — в общем
+`DialerOptions`, файл `option/outbound.go`.
 
-Полный перечень — в общем `DialerOptions`, файл `option/outbound.go`.
+> ⚠️ `udp_fragment` у `masque-client` по умолчанию **разрешает** фрагментацию внешних датаграмм, в
+> отличие от обычных узлов: вложенный туннель штатно перерастает MTU пути. Явный `false`
+> возвращает запрет.
 
-## 3.4 Профили — что переключает `profile`
+## 3.4 Что подставляет профиль `cloudflare`
 
-Профиль меняет шесть вещей; остальное (QUIC/HTTP2, capsule/datagram,
-userspace-стек, насосы) от профиля не зависит.
+Профиль подставляет то, что не задано явно; ключ, написанный в конфиге, сильнее.
 
-| Аспект | `cloudflare` (деф) | `standard` ([RFC 9484](https://www.rfc-editor.org/rfc/rfc9484)) |
-|--------|--------------------|-----------------------|
-| `:protocol` (h3) / `cf-connect-proto` (h2) | `cf-connect-ip` | `connect-ip` |
-| Extended CONNECT settings | терпеть отсутствие (WARP их не шлёт) | требовать |
-| дефолт `tls.server_name` | `www.cloudflare.com` | = `server` |
-| дефолт `uri` | `https://cloudflareaccess.com` | нет (обязателен) |
-| TLS-проверка | pinning на `public_key` (ECDSA) | обычная цепочка по `server_name` |
-| `private_key`/`public_key` | обязательны | опциональны |
+| Апстримный ключ | Значение профиля |
+|---|---|
+| `protocol` | `cf-connect-ip` |
+| `capsule_include_context_id` | `false` |
+| `http2_connect_mode` | `plain` |
+| `mtu` | `1300`: столько нужно первому пакету QUIC от Chrome по IPv6, а разделённые пакеты IPv6 WARP теряет ([подробнее](masque-explained.ru.md#46-по-ipv6-пакет-должен-проходить-через-warp-целиком)) |
+| `keep_alive_period` | `30s`; на h3 фактический период — не больше 15 с, половина срока простоя QUIC (30 с, если не задан `idle_timeout`) |
+| `headers` | `Host: cloudflareaccess.com`, `Cf-Connect-Proto: cf-connect-ip`, `Pq-Enabled: false` — каждый отдельно |
+| `tls.enabled` | `true`, всегда |
+| `tls.server_name` | `www.cloudflare.com` |
+| `tls.client_certificate`, `tls.client_key` | самоподписанный сертификат из `private_key`, срок 10 лет от загрузки |
+| `tls.certificate_public_key_sha256` | SHA-256 от DER `public_key` |
 
-`standard` рассчитан на собственный RFC-совместимый CONNECT-IP сервер и к Cloudflare
-WARP не подключается. Для WARP используй `cloudflare`, это дефолт. `vhttp: h2` для
-`standard` не реализован: такой конфиг даёт ошибку при загрузке.
+`path`, `version` и `on_demand` профиль не трогает. Тот же узел можно записать одними
+апстримными ключами, без профиля
+([пример](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.ru.md#13-warp-короткая-форма-и-апстримные-ключи-lx-115)).
 
 ## 3.5 Ключевой материал и форматы значений
 
@@ -882,36 +903,76 @@ WARP не подключается. Для WARP используй `cloudflare`,
 `*ecdsa.PublicKey` (P-256). В этом формате ключи отдаёт WARP-регистрация на стороне
 клиента, и ядро разбирает их без преобразований.
 
-**`ip` / `ipv6`**: адрес или CIDR. `"172.16.0.2"` → `172.16.0.2/32`, `"2606:…::"` →
-`/128`. Это локальные адреса внутри туннеля (твой адрес в сети WARP), а не выходной
-IP.
+**`address`**: префикс или список префиксов — `"172.16.0.2/32"`,
+`["172.16.0.2/32", "2606:…::/128"]`. Это локальные адреса внутри туннеля (твой адрес в сети
+WARP), а не выходной IP.
 
-**Duration** (`idle_timeout`, `keep_alive_period`, `connect_timeout`, …): строка
-Go-duration — `"30s"`, `"5m"`, `"1h30m"`. Пустая = дефолт. Отрицательная (`"-1s"`) =
-«выключить».
+**Duration** (`keep_alive_period`, `connect_timeout`, `udp_timeout`, …): строка
+Go-duration — `"30s"`, `"5m"`, `"1h30m"`. Пустая = дефолт.
 
 ## 3.6 Стратегия SNI
 
-Дефолтный SNI — `www.cloudflare.com`, а не имя эндпоинта; эндпоинт проверяется по закреплённому
-`public_key`. `tls.server_name` переопределяется на каждом узле. `tls.disable_sni: true` не шлёт
-SNI вообще. Почему так — [masque-explained §2.1](masque-explained.ru.md#21-sni--нейтральный-популярный-хост).
+С профилем SNI — `www.cloudflare.com`, а не имя эндпоинта; эндпоинт проверяется по пину ключа из
+`public_key`. `tls.server_name` переопределяется на каждом узле. `tls.disable_sni: true` работает
+с WARP только вместе с `tls.insecure: true`: без имени апстрим проверяет ещё и цепочку
+сертификатов, а её WARP не проходит; ключ сервера по-прежнему сверяется с `public_key`. Почему
+так — [masque-explained §2.1](masque-explained.ru.md#21-sni--нейтральный-популярный-хост).
 
-## 3.7 `vhttp`: auto / h3 / h2
+## 3.7 Версия HTTP
 
-- `auto` (по умолчанию) — сначала `h3`; если QUIC-рукопожатие не завершилось за 3 с, `h2`.
-  Победивший вариант запоминается ([masque-explained §3](masque-explained.ru.md#3-http3-или-http2)).
-- `h3` — только QUIC.
-- `h2` — только HTTP/2 поверх TCP:443; один IP-пакет = один DATA-кадр, `mtu` до 16000. ClientHello
-  на `h2` защищают узловые `fragment` / `record_fragment` и секция `tls` блока `lx.sniff_guard`,
-  на `h3` — секция `quic` ([lx-block](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni)).
+- без ключа или `version: 3` — сначала h3; если туннель по нему не открылся за 3 с, рядом
+  стартует h2, и туннель поднимает первый ответивший. На обе версии вместе — 15 с.
+  Отказ h3 клиент помнит от 5 с до 5 минут
+  ([masque-explained §3](masque-explained.ru.md#3-http3-или-http2));
+- `version: 3` и `disable_version_fallback: true` — только h3;
+- `version: 2` — сразу h2 поверх TCP:443;
+- `version: 1` — HTTP/1.1; с профилем `cloudflare` это ошибка загрузки, и в работе клиент с
+  профилем на h1 не спускается.
 
-## 3.8 Idle-suspend и keepalive
+HTTP/3 собирается с тегом `with_quic`, он есть у всех поставляемых сборок. В сборке без тега:
 
-- `idle_timeout` — простой без трафика, после которого туннель закрывается; следующий dial его
-  пересобирает. По умолчанию выключен: отсутствие ключа, `0` и отрицательное значение держат
-  туннель; включает только положительное (например `"5m"`).
-- `keep_alive_period` (по умолчанию `30s`, только h3) — интервал QUIC keepalive; отрицательное
-  значение отключает.
+- без ключа `version` узел сразу идёт по h2, в том числе с `disable_version_fallback: true`;
+- с `version: 3` конфиг не стартует, с `disable_version_fallback` и без него:
+  `QUIC is not included in this build, rebuild with -tags with_quic`.
+
+ClientHello на h2 защищают узловой `tls.fragment` и секция `tls` блока
+`lx.sniff_guard`, QUIC Initial на h3 — секция `quic`
+([lx-block](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni)). В
+`nodes.outbound_type` тип называется `masque-client`.
+
+Журнал называет версию каждого сеанса: `tunnel established over h3` либо
+`tunnel established over h2 (h3 failed: <ошибка>)`; причина `HTTP/3 unavailable: no answer in 3s` — h3 молчал и h2
+ответил первым. Все строки — в [masque-explained §3.4](masque-explained.ru.md#34-что-видно-в-журнале).
+
+**MTU по HTTP/3 — не больше 1408.** Внутренний пакет едет в одной датаграмме QUIC, крупнее она не
+несёт. При `mtu` больше 1408 туннель по h3 работает с 1408, по h2 — с `mtu` из конфига; при каждом
+открытии по h3 в логе WARN `mtu 1440 exceeds the HTTP/3 limit, using 1408`.
+
+**TCP по IPv6 через WARP на узком пути.** WARP выбрасывает сегмент TCP, который вместе с 53 байтами не
+помещается в путь до клиента. По IPv4 он сам просит сервер слать сегменты поменьше, по IPv6 — не ниже
+1280 байт, поэтому на пути уже 1361 байта (1381, если сервер WARP по IPv6) загрузки по IPv6 висли бы.
+Поэтому по h3 узел снижает MSS до 1087 в каждом SYN и SYN-ACK по IPv6, который уходит в туннель. На
+обычном пути большие пакеты, которыми WARP его измеряет, приходят примерно через секунду после открытия
+туннеля; после второго от 1333 байт новые соединения идут с полным размером, в логе DEBUG
+`path carries full-size packets, new TCP connections over IPv6 use them`. Новое соединение QUIC, например
+после смены сети или сна, снова начинает с малого размера; открытые соединения TCP остаются со своим.
+Ключа нет. Правило действует при `protocol: cf-connect-ip`, его ставит `profile: cloudflare`. UDP и QUIC
+внутри туннеля меньше не становятся: на узком пути им нужен `version: 2`.
+
+Смена сети прерывает идущее открытие туннеля и забывает прошлый отказ h3: новая попытка идёт сразу и снова начинает с h3.
+
+`lx.masque.receive_queue` (0–1024, один на все endpoint'ы `masque-client`) сохраняет пачки пакетов, принятых
+по h3; рекомендуется `512`. Без ключа и с `0` приём идёт как в апстриме. Выигрыш, цена в памяти и ошибки загрузки —
+в [lx-block](lx-block.ru.md#lxmasque--сон-и-очередь-приёма-endpointов-masque-client).
+
+## 3.8 Сон и keepalive
+
+- `lx.masque.idle_timeout` — срок без пакетов и соединений, после которого туннель засыпает;
+  следующий пакет или соединение его будит и ждёт до 15 с. Ключ один на все endpoint'ы
+  `masque-client`, в самом узле его нет. По умолчанию `0` — сна нет. Отрицательное значение —
+  ошибка загрузки `lx.masque.idle_timeout must be >= 0`.
+- `on_demand` — апстримная пауза узла без ссылок; работает рядом со сном.
+- `keep_alive_period` — период keepalive: `30s` с профилем, `10s` без него.
 
 Цена сна и связь с keepalive — в [masque-explained §5](masque-explained.ru.md#5-простой-и-пробуждение).
 
@@ -919,125 +980,219 @@ SNI вообще. Почему так — [masque-explained §2.1](masque-explai
 
 Конфиг отвергается при загрузке, если:
 
-- `profile=cloudflare`, но `private_key`/`public_key` отсутствует/не парсится →
-  `masque: private_key and public_key are required for the cloudflare profile` /
-  `parse private_key` / `parse public_key`;
-- не задано ни `ip`, ни `ipv6` → `masque: at least one of ip/ipv6 is required`;
-- `vhttp` ∉ {`h3`, `h2`, `auto`} (напр. привычный `"tcp"`) →
-  `masque: invalid vhttp: … (expected h3, h2 or auto)`;
-- `vhttp=h2` и `mtu > 16000` → `masque: mtu … too large for h2 (max 16000)`;
-- `vhttp=h2` и `profile=standard` →
-  `masque: vhttp h2 is not implemented for the standard profile`;
-- `profile=standard` без `uri` → `masque: uri is required for the standard profile — set it to the server's CONNECT-IP request URI, e.g. https://<host>/.well-known/masque/ip/*/*/` (проверяется раньше `vhttp`, поэтому текст один для h2/h3/auto);
-- `public_key` не ECDSA-ключ → `public_key is not an ECDSA key`.
+- в `outbounds` стоит узел старого типа → `unknown outbound type: masque`;
+- `profile` не `cloudflare` → `unknown profile: …, expected cloudflare`;
+- `private_key` или `public_key` заданы без профиля →
+  `private_key and public_key require profile: cloudflare`;
+- профиль без ключа → `profile cloudflare requires private_key` /
+  `profile cloudflare requires public_key`;
+- ключ не разбирается → `parse private_key` / `parse public_key`;
+- профиль без `address` → `profile cloudflare requires address: WARP assigns the addresses at
+  registration and does not send them`;
+- профиль и `version: 1` → `masque profile cloudflare has no HTTP/1.1 tunnel: use version 3 or 2`;
+- `private_key` вместе с `tls.client_certificate` / `tls.client_key` → `private_key conflicts
+  with tls.client_certificate and tls.client_key: the client certificate is issued from
+  private_key`;
+- `public_key` вместе с `tls.certificate_public_key_sha256` → `public_key conflicts with
+  tls.certificate_public_key_sha256: the fingerprint is computed from public_key`;
+- `handshake_detour` ([§3.13](#313-открытие-через-другой-узел--handshake_detour)):
+  - без профиля → `handshake_detour requires profile: cloudflare`;
+  - вместе с `detour` → `handshake_detour conflicts with detour: the traffic of the node goes directly`;
+  - с `version: 1` или `2` → `handshake_detour requires HTTP/3: remove version …`;
+  - с адресом IPv6 в `server` → `handshake_detour requires an IPv4 server: …`;
+  - тег никого не называет → `handshake_detour: unknown outbound/endpoint tag: …`;
+  - тег самого узла или jump-сервер, чей путь идёт через этот узел →
+    `handshake_detour is the endpoint itself`, `handshake_detour goes through the endpoint itself: a -> b -> warp`.
 
-## 3.10 Миграция со старой схемы
+## 3.10 Переход с outbound'а `masque`
 
-Плоские TLS-поля из таблицы ниже принимаются; каждое такое поле пишет в лог одну
-строку deprecation на outbound. Если legacy-поле расходится со своей заменой, это
-жёсткая ошибка: молча одно из двух ядро не выбирает.
+Ядро старую запись не переводит: её переписывает тот, кто генерирует конфиг.
 
-Legacy-ключ `network` для версии HTTP снят в `v1.14.3-lx.18`: masque-outbound с ним не
-разбирается, ошибка `unknown field "network"`. Переименуй ключ в `vhttp`, значения те
-же.
-
-| Legacy | Актуальное |
+| Было в outbound'е `masque` | Стало в endpoint'е `masque-client` |
 |---|---|
-| `network: "h3"` / `"h2"` — снят | `vhttp: "h3"` / `"h2"` |
-| `sni` | `tls.server_name` |
-| `skip_cert_verify: true` | `tls.insecure: true` |
-| `fragment: true` | `tls.fragment: true` |
-| `fragment_fallback_delay` | `tls.fragment_fallback_delay` |
-| `record_fragment: true` | `tls.record_fragment: true` |
-
-> ⚠️ Legacy-булевы не отличают «отсутствует» от явного `false`, поэтому переносится
-> только legacy `true`. Чтобы что-то выключить, пиши форму `tls`.
+| запись в `outbounds` | запись в `endpoints` |
+| `type: "masque"` | `type: "masque-client"` |
+| `profile` не задан (значил `cloudflare`) | `profile: "cloudflare"` — писать явно |
+| `profile: "standard"` | ключа `profile` нет |
+| `ip`, `ipv6` | `address: ["<ip>", "<ipv6>"]` |
+| `vhttp: "auto"` или нет ключа | ключа `version` нет |
+| `vhttp: "h3"` | `version: 3`, `disable_version_fallback: true` |
+| `vhttp: "h2"` | `version: 2` |
+| `uri` | `headers.Host` для authority, `path` для пути |
+| `idle_timeout` в узле | `lx.masque.idle_timeout`, один на все узлы |
+| `network_list` | замены нет: endpoint несёт TCP, UDP и ICMP |
+| `private_key`, `public_key`, `server`, `server_port`, `mtu`, `keep_alive_period`, `tls`, `detour`, `udp_fragment` | те же ключи |
+| плоские `sni`, `skip_cert_verify`, `fragment`, `record_fragment` | в блоке `tls`: `server_name`, `insecure`, `fragment` с методом ([§5.3](#53-фрагментация-clienthello)) |
 
 ## 3.11 Примеры
 
-### WARP поверх h3 (QUIC)
+### WARP, короткая форма
 
 ```jsonc
 {
-  "type": "masque",
+  "type": "masque-client",
   "tag": "warp",
   "server": "162.159.198.2",
   "server_port": 443,
   "profile": "cloudflare",
-  "vhttp": "h3",
-  "tls": {
-    "server_name": "www.microsoft.com"   // любой нейтральный высокотрафиковый хост (domain-fronting)
-  },
   "private_key": "<base64 DER EC private key>",
   "public_key":  "<base64 DER PKIX public key>",
-  "ip":   "172.16.0.2/32",
-  "ipv6": "2606:4700:110:...::/128",
-  "mtu":  1280
+  "address": ["172.16.0.2/32", "2606:4700:110:...::/128"]
 }
 ```
 
-### WARP поверх h2 (CONNECT-IP over TCP:443)
+(h3 с откатом на h2, `tls.server_name`=`www.cloudflare.com`, mtu=1300, сна нет,
+keep_alive_period=30s — всё по умолчанию.)
 
-То же, что выше, с одним изменённым полем:
-
-```jsonc
-{ /* … */ "vhttp": "h2", "mtu": 1280 }
-```
-
-### Минимальный конфиг (только обязательное)
+### WARP только поверх h2, со своим SNI
 
 ```jsonc
 {
-  "type": "masque",
-  "tag": "warp",
-  "server": "162.159.198.2",
-  "server_port": 443,
-  "private_key": "<base64 DER EC private key>",
-  "public_key":  "<base64 DER PKIX public key>",
-  "ip":   "172.16.0.2",
-  "ipv6": "2606:4700:110:...::"
+  /* … */
+  "version": 2,
+  "tls": { "server_name": "www.microsoft.com" }   // любой нейтральный высокотрафиковый хост
 }
 ```
 
-(profile=cloudflare, vhttp=h3, `tls.server_name`=`www.cloudflare.com`,
-uri=`https://cloudflareaccess.com`, mtu=1280, idle_timeout=выкл, keep_alive_period=30s,
-network_list=tcp+udp — всё по умолчанию. Не забудь блок `dns` верхнего уровня.)
+### Свой сервер по RFC 9484
+
+```jsonc
+{
+  "type": "masque-client",
+  "tag": "my-masque",
+  "server": "masque.example.com",
+  "server_port": 443,
+  "username": "user",
+  "password": "secret",
+  "tls": { "enabled": true, "server_name": "masque.example.com" }
+}
+```
 
 ## 3.12 Частые грабли
 
-1. **`vhttp` ≠ tcp/udp.** У `masque` `vhttp` — это HTTP-версия (h3/h2). Список tcp/udp
-   — это `network_list`. `"vhttp": "tcp"` даст fail-fast. У остальных outbound список
-   tcp/udp называется `network`.
-2. **Блок `dns` верхнего уровня обязателен.** Без него доменный трафик через туннель не
-   резолвится.
-3. **Выходной IP меняется** после idle-suspend/reconnect: WARP anycast раздаёт разные
-   edge-адреса на каждое новое подключение. Внутренний `ip`/`ipv6` стабилен.
-4. **`tls.insecure: true`** снимает pubkey-pinning целиком. Когда WARP SNI замаскирован,
-   pinning — единственная защита, поэтому `insecure` — только для отладки.
-5. **`keep_alive_period` vs `idle_timeout`.** Чем они отличаются — в
-   [§3.8](#38-idle-suspend-и-keepalive).
+1. **Узел — в `endpoints`.** Запись `masque-client` в `outbounds` не загрузится.
+2. **`profile: cloudflare` пишется явно.** Без него endpoint ведёт себя как апстримный и к WARP
+   не подключается.
+3. **С профилем обязателен `address`.** WARP адреса не присылает; без ключа конфиг не загрузится.
+4. **Выходной IP меняется** после сна и переподключения: WARP anycast раздаёт разные
+   edge-адреса на каждое новое подключение. Адреса в `address` стабильны.
+5. **Соединение ждёт туннель, который поднимается,** до 15 с: после старта, смены сети или обрыва работавшего туннеля.
+   Сразу `endpoint is not ready yet` получают соединение между двумя неудачными попытками и замер
+   задержки. Другие туннели — в
+   [lx-connection-path](lx-connection-path.ru.md#пока-туннель-поднимается-соединение-ждёт).
+6. **Тест соединения показывает одну стадию `auth`**: возраст и версию HTTP живого туннеля либо
+   ожидание его подъёма. Туннель открывает цикл endpoint'а, а не соединение, поэтому отдельных
+   стадий рукопожатия нет.
+7. **`mtu` больше 1408 по HTTP/3 урезается до 1408.** Видно по строке WARN
+   `mtu 1440 exceeds the HTTP/3 limit, using 1408`.
+8. **Узел подключён, страницы открываются, а программы с крупными пакетами UDP не работают.** Путь не
+   пропускает крупные пакеты HTTP/3. TCP под него подстраивается, UDP и QUIC внутри туннеля — нет:
+   поставьте `version: 2`.
 
-**📖 Статус.** Проверено на устройстве end-to-end в Wi-Fi и LTE: `warp=on`, трафик идёт
-и по `h3`, и по `h2`, idle-suspend и самовосстанавливающийся reconnect работают. Эти прогоны были
-на линии 1.14, со стеком gVisor.
+**📖 Статус.** Проверено на живом WARP по `h3` и `h2` на роутере (OpenWrt, arm64): `warp=on`,
+сон и пробуждение работают, вложенные WireGuard и AmneziaWG с `detour` на endpoint работают.
 
-## 3.13 Endpoint `masque-client`
+## 3.13 Открытие через другой узел — `handshake_detour`
 
-Апстрим 1.15 даёт endpoint'ы `masque-client` / `masque-server`; `masque-client` доступен рядом с
-outbound'ом `masque`. Их поля — в апстримных
-[docs/configuration/endpoint/masque-client.md](../docs/configuration/endpoint/masque-client.md)
-и [masque-server.md](../docs/configuration/endpoint/masque-server.md). Форк добавляет к
-`masque-client` короткую форму для WARP: `profile: cloudflare` с ключами `private_key` и
-`public_key`, которая раскрывается в апстримные ключи, —
-[lx-config.ru.md §4](lx-config.ru.md#endpoint-masque-client--слой-warp-spec-110), устройство — в
-[SPEC 110](../SPECS/TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md). `lx.masque.idle_timeout` действует
-и на него; апстримный `on_demand` работает рядом.
+WARP даёт выход в той стране, откуда открыт туннель, и потом её не пересматривает. С `handshake_detour`
+узел открывает соединение через другой узел, jump-сервер, а затем переводит его на прямую линию: страна
+выхода — страна jump-сервера, а трафик через него уже не идёт.
+
+```jsonc
+{
+  "outbounds": [
+    { "type": "vless", "tag": "de-node", /* … */ }
+  ],
+  "endpoints": [
+    {
+      "type": "masque-client",
+      "tag": "warp",
+      "server": "162.159.198.2",
+      "server_port": 443,
+      "profile": "cloudflare",
+      "private_key": "<…>", "public_key": "<…>",
+      "address": ["172.16.0.2/32", "2606:4700:110:...::/128"],
+      "handshake_detour": "de-node"
+    }
+  ]
+}
+```
+
+Jump-сервер — любой исходящий, группа или endpoint того же конфига, который несёт TCP. При каждом открытии
+узел:
+
+1. открывает через jump-сервер временный туннель к тому же серверу по HTTP/2;
+2. внутри него открывает своё соединение по HTTP/3;
+3. ждёт до 1 с первый крупный пакет WARP, переводит соединение на прямую линию и ждёт там ответ на
+   DNS-запрос `cloudflare.com` к `1.1.1.1`, отправленный через туннель;
+4. закрывает временный туннель, ждёт до 1 с крупный пакет WARP на прямой линии и начинает нести трафик.
+
+**Чего стоит ключ при открытии туннеля:**
+
+| Линия | С ключом | Без ключа |
+|---|---|---|
+| обычная | около 1 с (с jump-сервером в США 2–3 с) | 0,3 с |
+| не пропускает крупные пакеты: другой VPN под туннелем, PPPoE, часть мобильных сетей | около 3 с, в худшем случае около 10 с; после каждой смены сети и не чаще раза в час | 0,3 с |
+
+**Линия, которая не пропускает крупные пакеты.** Если пакет из шага 4 не пришёл, узел открывает туннель ещё
+раз, сразу и в узком режиме: без крупных пакетов и без ожиданий. Узкий режим он помнит час или до смены
+сети; до тех пор открытие одно. В логе появляется строка INFO `the direct line carries no large datagrams,
+reopening for a narrow line; remembered for 1h`.
+
+**Линия с потерями.** Крупный пакет WARP шлёт один раз. Если он потерялся, узел принимает обычную линию за
+ту, что крупные пакеты не пропускает, и час работает без них: при потерях 20% так вышло в 6 открытиях из 30.
+
+**Jump-сервер нужен при каждом открытии**: при старте, после обрыва, после смены сети и каждый раз, когда
+узел просыпается. Между открытиями он может быть выключен.
+
+**Нет jump-сервера — нет туннеля.** Напрямую вместо этого узел не подключается: иначе выход молча оказался бы
+в вашей стране. Соединение получает отказ, узел пробует снова через 1 с, пауза удваивается до 1 минуты, а
+группа `urltest` тем временем работает на других узлах.
+
+| Текст в логе и в `lastError` | Что случилось |
+|---|---|
+| `handshake detour <тег>: <причина>` | jump-сервер не отвечает или временный туннель не открылся |
+| `handshake detour <тег>: the server that answered is not WARP, 3 tries: …` | по TCP на этом адресе стоит другой сервер Cloudflare: возьмите другой jump-сервер или другой `server`; либо jump-сервер идёт не по адресу, а по имени сайта: включите `lx.sniff_guard` (ниже) |
+| `handshake through <тег>: <причина>` | временный туннель открыт, а соединение внутри него — нет |
+| `move to the direct line: no answer; UDP to the server may be blocked` | прямая линия не пропускает UDP до сервера |
+| `move to the direct line: <причина>` | прямой сокет не открылся или соединение оборвалось во время переезда |
+
+**Jump-сервер, который идёт по имени.** Некоторые прокси-серверы читают имя сайта в первом пакете соединения и
+идут по нему, а не на адрес WARP. Туннель тогда не открывается: отвечает другой сервер или соединение
+кончается с `EOF`. [`lx.sniff_guard`](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni) с методом в
+секции `tls` прячет имя: две из трёх попыток открытия разрезают пакет, а когда разрезанный прошёл, следующие
+открытия через этот сервер начинают с него. Без блока защиты нет.
+
+Что ключу нужно и чего он стоит:
+
+- `profile: cloudflare`. Те же ключи, записанные полностью, без профиля, не подходят.
+- На узле нет `detour`, `version: 1` и `version: 2`: узел работает только по HTTP/3 и на HTTP/2 не
+  переходит.
+- `server` — адрес IPv4 или домен; домен разрешается в IPv4.
+- Сервер должен отвечать и по HTTP/2: `162.159.198.2` отвечает, `162.159.198.1` — нет.
+- Jump-сервер не должен идти через этот же узел: ни по `detour`, ни в цепочке, ни как член группы.
+- [`chain`](lx-chain.ru.md) такой узел обходит: `detour` он не получает, причину называет
+  `GetOutboundConfig`.
+- TCP по IPv6 начинает с меньших сегментов (на 12–14% больше пакетов). Новые соединения переходят на
+  полный размер по двум признакам: крупный пакет WARP пришёл до переезда, и ещё один пришёл на прямую
+  линию после него; в логе тогда та же строка DEBUG, что в [§3.7](#37-версия-http). В узком режиме и когда
+  первый пакет не пришёл за 1 с, сегменты остаются меньшими до конца соединения, а крупные пакеты UDP по
+  IPv6 могут не пройти.
+- Внутри Cloudflare трафик идёт в страну jump-сервера, поэтому далёкий jump-сервер медленнее: 10 МБ без ключа —
+  1,5–1,8 с, с jump-сервером в Европе — 1,7–2,0 с, в США — 3,7–4,3 с.
+- Cloudflare может изменить это поведение. Страну выхода ядро не проверяет.
+
+Тег jump-сервера, через который открыт туннель, отдаёт `GetMasqueStatus`, поле `handshakeDetour`
+([поля](lxd-grpc-api.ru.md#справочник-полей-сообщений)). Правила открытия:
+[открытие туннеля WARP через другой узел](../SPECS/TASKS/204-MASQUE_HANDSHAKE_DETOUR/SPEC.ru.md).
 
 ---
 
 # 4. gRPC-транспорт
 
-> 🧭 Транспорт апстримный, объясняющего раздела нет; здесь только формы `service_name`, где наше поведение расходится с апстримом.
+Транспорт апстримный, его поля описаны в [апстримной доке V2Ray
+Transport](https://sing-box.sagernet.org/en/docs/configuration/shared/v2ray-transport/#grpc). Ниже — только формы
+`service_name`, где поведение форка расходится с апстримом.
 
 gRPC-транспорту (`"transport": { "type": "grpc" }`) build-тег не нужен: в наших
 сборках идёт lite-реализация (`v2raygrpclite`). Полная, на `grpc-go`, собирается
@@ -1064,25 +1219,16 @@ gRPC-транспорту (`"transport": { "type": "grpc" }`) build-тег не 
 | `/a b/Tun` | `/a%20b/Tun` | `a%20b` / `Tun` | посегментный `PathEscape` |
 | `/a/b/Tun\|TunMulti` | `/a/b/Tun` | `a/b` / `Tun` | хвост multi отброшен, как у Xray |
 
-Новой опции нет, валидации нет: форму задаёт содержимое `service_name` — так же,
-как у Xray.
-
-**Пометки.**
+Отдельной опции и валидации нет: форму задаёт содержимое `service_name`, как у Xray.
 
 1. Клиент под тегом `with_grpc` для формы без ведущего `/` путь не экранирует: шлёт
    `"/" + name + "/Tun"` как есть, и `a/b` уходит как `/a/b/Tun`. Это апстримное
-   поведение, мы его не меняли. Разница видна только для такого имени, внутри
-   которого есть `/`.
+   поведение. Разница видна только для имени, внутри которого есть `/`.
 2. Наш lite-сервер сравнивает декодированный путь, поэтому он мягче Xray: сервер с
    `service_name: "a/b"` принимает и `/a%2Fb/Tun`, и `/a/b/Tun`. Xray сравнивает
-   строго, поэтому выбирай одну и ту же форму с обеих сторон.
-3. **Симптом несовпадения форм** с сервером Xray:
-   `v2ray-grpc: unexpected status: 404 Not Found`. Dial до сервера дошёл, и сервер
-   отверг его по пути.
-
-**📖 Статус.** Реализовано, покрыто юнитами и тестами «клиент↔сервер». Против живого
-Xray пока не прогонялось: путь на проводе сверен с исходниками Xray и grpc-go.
-Доступно с `v1.14.1-lx.8`.
+   строго, поэтому выбирайте одну и ту же форму с обеих сторон.
+3. Симптом несовпадения форм с сервером Xray: `v2ray-grpc: unexpected status: 404 Not Found`. Дозвон
+   до сервера дошёл, и сервер отверг его по пути.
 
 ---
 
@@ -1094,18 +1240,18 @@ Xray пока не прогонялось: путь на проводе свер
 (VLESS, trojan, vmess, XHTTP-транспорт) и требует `with_utls`. `encryption` — плоское
 поле у `vless`-outbound, рядом с `uuid`, без build-тега. Апстримные поля блока `tls`
 (`server_name`, `alpn`, `insecure`, `ech`, …) описаны в
-[апстримной доке TLS](../docs/configuration/shared/tls.md); ниже — только то, что
+[апстримной доке TLS](https://sing-box.sagernet.org/en/docs/configuration/shared/tls/); ниже — только то, что
 форк добавил или изменил.
 
 ## 5.1 Поля `tls.reality`
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
-| `enabled` | bool | `false` | Включить REALITY вместо обычной проверки сертификата ([апстрим](../docs/configuration/shared/tls.md#reality-fields)) |
-| `public_key` | base64url, 32 байта | — | Публичный ключ X25519 сервера (Xray `publicKey`) |
+| `enabled` | bool | `false` | Включить REALITY вместо обычной проверки сертификата. Требует `utls.enabled: true` ([апстрим](https://sing-box.sagernet.org/en/docs/configuration/shared/tls/#reality-fields)) |
+| `public_key` | base64url без `=`, 32 байта | — | Публичный ключ X25519 сервера (Xray `publicKey`) |
 | `short_id` | hex, до 8 байт | — | Метка клиента (Xray `shortId`) |
 | `key_share` | `""` \| `"hybrid"` \| `"classical"` | `""` | Форма key share в ClientHello ([§5.2](#52-отпечатки-и-гибридный-key-share)) |
-| `client_version` | строка `"X.Y.Z"`, каждое число 0–255 | не задан = `26.3.27` | Версия клиента, которую сервер сравнивает со своими `minClientVer` / `maxClientVer`. Задавать только для сервера, где оператор выбрал другие границы, например `"0.0.1"`. Только цифры, без ведущих нулей |
+| `client_version` | строка `"X.Y.Z"`, каждое число 0–255 | не задан = `26.3.27` | Версия клиента, которую сервер сравнивает со своими `minClientVer` / `maxClientVer`. Задавайте, только если оператор сервера выбрал другие границы: `"0.0.1"`. Только цифры, без ведущих нулей |
 
 | `key_share` | ClientHello | Работает против |
 |---|---|---|
@@ -1127,13 +1273,13 @@ Xray ≥ v26.9.8 принимает только ClientHello с гибридны
 
 | `fingerprint` | Key share в ClientHello | Xray ≥ v26.9.8 | Откуда пресет |
 |---|---|---|---|
-| `chrome` и апстримные `chrome_*` | GREASE, **X25519MLKEM768**, X25519 | ходит | metacubex/utls, Chrome 133 |
-| `chrome_155` | GREASE, **X25519MLKEM768**, X25519 | ходит | форк utls-lx, Chrome 155: только явно, добавляет подписи ML-DSA и `trust_anchors`; `chrome` остаётся 133 |
-| `firefox` | **X25519MLKEM768**, X25519 | ходит | форк utls-lx, Firefox 148 |
-| `safari` | **X25519MLKEM768**, X25519 | ходит | форк utls-lx, Safari 26.3 |
+| `chrome` и апстримные `chrome_*` | GREASE, X25519MLKEM768, X25519 | ходит | metacubex/utls, Chrome 133 |
+| `chrome_155` | GREASE, X25519MLKEM768, X25519 | ходит | форк utls-lx, Chrome 155: только явно, добавляет подписи ML-DSA и `trust_anchors`; `chrome` остаётся 133 |
+| `firefox` | X25519MLKEM768, X25519 | ходит | metacubex/utls, Firefox 148 |
+| `safari` | X25519MLKEM768, X25519 | ходит | metacubex/utls, Safari 26.3 |
 | `edge`, `ios`, `android`, `360`, `qq` | только X25519 | отвергается | пресетов с гибридом нет |
 | `random` | как у выпавшего: `chrome`, `firefox` или `safari` | ходит | пул без `edge`/`ios` |
-| `randomized` | **X25519MLKEM768**, X25519, P-256; ALPN всегда | ходит | `HelloRandomizedALPN` с гибридом всегда; остальное случайно |
+| `randomized` | X25519MLKEM768, X25519, P-256; ALPN всегда | ходит | `HelloRandomizedALPN` с гибридом всегда; остальное случайно |
 
 `AuthKey` считается по тому ключу, который выберет сервер: чистый X25519, если он
 есть в `key_share`, иначе X25519-часть гибрида. Версия клиента в session id —
@@ -1147,26 +1293,34 @@ Xray ≥ v26.9.8 принимает только ClientHello с гибридны
 
 ## 5.3 Фрагментация ClientHello
 
-Апстримные ключи блока `tls`; в форке они действуют и на REALITY.
+Апстримные ключи блока `tls`; на REALITY они тоже действуют.
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
-| `fragment` | bool | `false` | Разрез первого пакета по SNI на TCP-сегменты с ожиданием ACK ([апстрим](../docs/configuration/shared/tls.md#fragment)) |
-| `record_fragment` | bool | `false` | Те же точки разреза, каждая — своя TLS-запись, один пакет ([апстрим](../docs/configuration/shared/tls.md#record_fragment)) |
-| `fragment_fallback_delay` | duration | `500ms` | Пауза, когда время ожидания ACK вычислить нельзя ([апстрим](../docs/configuration/shared/tls.md#fragment_fallback_delay)) |
+| `fragment` | string | не задан | Разрез ClientHello внутри имени сервера: `segment` — на два TCP-сегмента с ожиданием ACK первого; `disorder` — тот же разрез, и один байт уходит с TTL 1, поэтому приходит после остальных; `record` — на две TLS-записи в одном пакете ([апстрим](https://sing-box.sagernet.org/en/docs/configuration/shared/tls/#fragment)) |
+| `fragment_fallback_delay` | duration | `500ms` | Пауза, когда время ожидания ACK вычислить нельзя ([апстрим](https://sing-box.sagernet.org/en/docs/configuration/shared/tls/#fragment_fallback_delay)) |
 
-Дефолта под `detour` нет: без блока `lx.sniff_guard` ClientHello режется только там, где
-у узла задан `fragment` или `record_fragment`, через `detour` тоже. Защиту от релеев,
-которые перенаправляют по SNI, настраивает блок `lx.sniff_guard`
-([lx-block](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni)). Явное
-значение узла, включая `"record_fragment": false`, сильнее блока, если в блоке не задан
-`"override": true`. Фрагментируется только рукопожатие. Как режется ClientHello под
-`detour` в целом — [lx-config §9](lx-config.ru.md#9-clienthello-под-detour--без-дефолта).
+Прежние ключи ещё читаются с предупреждением об устаревании: `fragment: true` — это `segment`,
+`record_fragment: true` — `record`; оба сразу — ошибка загрузки. `disorder` требует прямого
+TCP-соединения: через `detour` на другой узел соединение падает с
+`TLS disorder requires a direct TCP connection`.
+
+Дефолта под `detour` нет: без блока `lx.sniff_guard` ClientHello режется только там, где у узла
+задан `fragment`. Под `detour`, где снизу нет сокета ядра, `segment` и `disorder` узла по
+умолчанию снимает фильтр
+[`lx.detour.strip`](lx-block.ru.md#lxdetourstrip--фильтры-для-узла-без-сокета-ядра), а
+`record` остаётся. Защиту от релеев, которые перенаправляют по SNI, настраивает блок
+`lx.sniff_guard` ([lx-block](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni)). Явное
+значение узла, включая прежний `"record_fragment": false`, сильнее блока, если в блоке не задан
+`"override": true`. Фрагментируется только рукопожатие. Как режется ClientHello под `detour` в
+целом — [lx-config §9](lx-config.ru.md#9-clienthello-под-detour--без-дефолта).
 
 ## 5.4 Ошибки валидации REALITY (дословно)
 
 | Конфиг | Ошибка |
 |--------|--------|
+| `utls` нет или `enabled: false` | `uTLS is required by reality client` |
+| `tls.spoof` или `tls.spoof_method` вместе с REALITY | `spoof is unsupported in reality` |
 | `public_key` не base64url | `decode public_key: …` |
 | `public_key` не 32 байта | `invalid public_key` |
 | `short_id` длиннее 8 байт | `invalid short_id` |
@@ -1178,7 +1332,7 @@ Xray ≥ v26.9.8 принимает только ClientHello с гибридны
 
 ## 5.5 Поле `encryption` у `vless`
 
-| Ключ | Тип | Дефолт | Смысл |
+| Ключ | Тип | По умолчанию | Смысл |
 |------|-----|--------|-------|
 | `encryption` | string | `""` | `""` / `"none"` — слой выключен, поведение апстрима байт в байт. Иначе — spec-строка, валидируется на `check`/старте. В Xray — `users[0].encryption`, переносится дословно |
 
@@ -1193,22 +1347,23 @@ mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>[.<padding>…].<key>[.<key
 | метод | `mlkem768x25519plus` | единственный; должен совпасть с сервером |
 | вид | `native` \| `xorpub` \| `random` | как слой выглядит на проводе: записи в форме TLS 1.3 / плюс XOR публичных ключей / полностью случайный поток |
 | rtt | `0rtt` \| `1rtt` | билет сервера с повторным использованием / полное рукопожатие на каждом соединении |
-| padding | блоки `p-min-max`, через точку | сегменты короче 20 символов до первого ключа; чётные блоки — длины (вероятность %, от, до байт), нечётные — паузы (вероятность %, от, до мс); у первого блока `p ≥ 100`, `min`/`max ≥ 35`; сумма максимумов ≤ 65553; только для `1rtt` |
+| padding | блоки `p-min-max`, через точку | сегменты короче 20 символов до первого ключа; чётные блоки — длины (вероятность %, от, до байт), нечётные — паузы (вероятность %, от, до мс); у первого блока `p ≥ 100`, `min`/`max ≥ 35`; сумма максимумов ≤ 65553. Уходит с каждым полным рукопожатием: в `1rtt` — на каждом соединении, в `0rtt` — на первом и после истечения билета |
 | key | base64url | публичный ключ сервера: X25519 (32 байта) или ML-KEM-768 (1184 байта, ~1579 символов); один или несколько |
 
 Дефолт паддинга, если блоки не заданы: длины `100-111-1111.50-0-3333`, паузы `75-0-111`.
-Серверная половина (`decryption`) не портирована.
+Серверная половина (`decryption`) не поддержана.
 
-Проверено на устройстве на подписке, из-за которой поле появилось (`v1.14.0-lx.18`): заработали
-10 узлов, мёртвых без него (6 из 8 WS, 4 из 4 gRPC), в остальных группах транспортов ничего не
-изменилось. В поле встречается форма `native.0rtt`; `1rtt` с padding и `xorpub`/`random` разбираются
-и собираются, но живого сервера с ними ещё не встречали.
+Проверено на устройстве на живой подписке с формой `native.0rtt`: заработали 10 узлов, которые без
+`encryption` не соединялись (6 из 8 WS, 4 из 4 gRPC).
 
 ## 5.6 Ошибки валидации `encryption` (дословно)
 
+Перед текстами разбора строки outbound добавляет `parse encryption: `, перед ошибками паддинга —
+`initialize encryption: `.
+
 | Конфиг | Ошибка |
 |--------|--------|
-| пустая строка после обрезки пробелов | `empty encryption string` |
+| строка из одних пробелов | `empty encryption string` |
 | меньше четырёх сегментов | `invalid encryption string: expected at least method.appearance.rtt.key, got N segments` |
 | метод не `mlkem768x25519plus` | `unsupported encryption method: X (only mlkem768x25519plus exists)` |
 | вид не из набора | `unknown encryption appearance: X (expected native\|xorpub\|random)` |
@@ -1217,7 +1372,7 @@ mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>[.<padding>…].<key>[.<key
 | ключ не base64url | `invalid encryption key (not base64url): X` |
 | ключ не 32 и не 1184 байта | `invalid encryption key length: N (expected 32 or 1184)` |
 | ни одного ключа | `no encryption keys in encryption string` |
-| блок паддинга не `a-b-c` | `invalid padding lenth/gap parameter: X` (орфография референса) |
+| блок паддинга не `p-min-max` | `invalid padding lenth/gap parameter: X` (орфография референса) |
 | первый блок паддинга меньше порога | `first padding length must not be smaller than 35` |
 | сумма максимумов паддинга больше порога | `total padding length must not be larger than 65553` |
 
@@ -1264,17 +1419,18 @@ VLESS + `encryption` поверх WebSocket без внешнего TLS:
 
 # 6. TrustTunnel outbound и inbound
 
-> Входит в релизные desktop- и роутерные бинари с lx.21: тег `with_trusttunnel` есть в
-> `LX_TAGS`. HTTP/3 нужен ещё `with_quic`, он тоже в наборе. В Android AAR тега нет.
-> Своя сборка без тега отвергает оба типа при загрузке конфига:
-> `trusttunnel is not included in this build, rebuild with -tags with_trusttunnel`.
+> 🧭 Как TrustTunnel устроен, что видно посреднику и чем форк отличается от официального клиента — [trusttunnel-protocols-explained](trusttunnel-protocols-explained.ru.md); типичные отказы — там же, [§6.5](trusttunnel-protocols-explained.ru.md#65-типичные-отказы). Здесь — только поля, дефолты и ошибки.
+
+TrustTunnel есть во всех релизных сборках: теги `with_trusttunnel` и `with_quic` (нужен для HTTP/3)
+входят в `LX_TAGS` и в Android AAR. Своя сборка без `with_trusttunnel` отвергает оба типа при
+загрузке; текст ошибки — в [«Фичи и build-теги»](#фичи-и-build-теги).
 
 ## 6.1 Что это
 
 TrustTunnel — протокол AdGuard VPN под лицензией Apache-2.0. Спецификация провода —
 [`PROTOCOL.md` v1.0](https://github.com/TrustTunnel/TrustTunnel/blob/master/PROTOCOL.md)
 в официальном репозитории `TrustTunnel/TrustTunnel`. Протокол ходит по HTTP/2 поверх TLS
-или HTTP/3 поверх QUIC к настоящему домену, внутри — прокси-`CONNECT` и Basic-авторизация.
+или HTTP/3 поверх QUIC к домену сервера, внутри — прокси-`CONNECT` и Basic-авторизация.
 Каждое TCP-соединение — стрим `CONNECT host:port`, каждая UDP-сессия — стрим
 `CONNECT _udp2` с кадрами датаграмм; все стримы узла идут в одной сессии. Outbound
 `trusttunnel` работает с официальным endpoint (`trusttunnel_endpoint`) и с нашим inbound;
@@ -1290,7 +1446,7 @@ inbound `trusttunnel` обслуживает официальных клиент
 | `network` | `tcp` \| `udp` \| список | оба | Какие сети несёт узел |
 | `quic` | bool | `false` | `false` — HTTP/2 поверх TLS/TCP, `true` — HTTP/3 поверх QUIC (нужен `with_quic`) |
 | `quic_congestion_control` | `bbr` \| `cubic` \| `reno` | `bbr` | Без `quic` игнорируется |
-| `health_check` | bool | `false` | `CONNECT _check` перед dial в сессии, молчавшей дольше 30 с (дедлайн 7 с); никогда не по таймеру |
+| `health_check` | bool | `false` | `CONNECT _check` перед дозвоном в сессии, молчавшей дольше 30 с (дедлайн 7 с); никогда не по таймеру |
 | `idle_timeout` | duration | `lx.trusttunnel.idle_timeout`, иначе `5m` | Локально закрыть сессию после стольких без активности и без открытых стримов; `"0"` отключает закрытие |
 | `tls` | блок `tls` sing-box | обязательно, `enabled: true` | `server_name`, `certificate`, `insecure`, `utls`, `fragment`, `ech`. ALPN: пусто → `h2` (`h3` при `quic`) |
 | Dial Fields | — | — | `detour`, `bind_interface`, `domain_resolver`, … |
@@ -1333,28 +1489,31 @@ HTTP/3 остаётся с отпечатком quic-go: QUIC Initial, ClientHel
 
 ## 6.4 Поведение сессии
 
-- **Dial ждёт ответа сервера.** 200 — соединение; всё остальное — ошибка dial с кодом и
-  `X-Warning`, например
-  `trusttunnel: server responded 502 Bad Gateway: 300 - Connection failed for some reason`
-  или `trusttunnel: server responded 407 Proxy Authentication Required`. 403/404/405/407
-  вдобавок рвут сессию.
+- **Дозвон ждёт ответа сервера.** 200 — соединение; всё остальное — ошибка дозвона с кодом и `X-Warning`:
+  `trusttunnel: server responded 502 Bad Gateway: 300 - Connection failed for some reason` или
+  `trusttunnel: server responded 407 Proxy Authentication Required`. 403/404/405/407 вдобавок рвут
+  сессию.
 - **Ни keepalive, ни таймеров в простое.** Нет HTTP/2 PING, нет QUIC keepalive. QUIC
   idle timeout HTTP/3-сессии фиксирован: 600 с, это `client_listener_timeout_secs`
   endpoint; idle-окно ниже действует поверх него. Если сессия молчала дольше idle-окна,
-  она считается устаревшей: следующий `CONNECT` в ней получает 3 с, затем сессия
-  пересобирается и `CONNECT` повторяется один раз в пределах дедлайна вызывающего.
+  она считается устаревшей: вместе со следующим `CONNECT` в ней уходит `CONNECT _check`.
+  Если сервер молчит 3 с, сессия пересобирается и `CONNECT` повторяется один раз в пределах
+  дедлайна вызывающего. Если он ответил, сессия остаётся, и медленный адресат не задевает
+  остальные соединения. При
+  `idle_timeout: "0"` окно устаревания — 5 минут.
 - **Одна сессия на узел.** На пределе стримов endpoint (1000 на HTTP/2, 4096 на HTTP/3)
-  dial ждёт свободный стрим в пределах своего дедлайна; вторая сессия не открывается.
-- **Смена сети** (`InterfaceUpdated`) сбрасывает сессию: миграция QUIC на endpoint
+  дозвон ждёт свободный стрим в пределах своего дедлайна; вторая сессия не открывается.
+- **Смена сети** (`InterfaceUpdated`) сбрасывает сессию, в том числе ту, что ещё открывается: миграция QUIC на endpoint
   выключена.
 - **Асимметрия DNS.** TCP-домены уходят на endpoint без резолва и резолвятся там. UDP-кадры
   несут только IP, поэтому домен UDP-назначения резолвится локально `domain_resolver` узла
   (иначе `route.default_domain_resolver`, иначе DNS-правилами). Чтобы UDP-DNS не утекал,
-  резолвер стоит пустить через сам узел (`detour`).
+  пустите резолвер через сам узел (`detour`).
 - **IPv6 внутри `::/96`** (включая `::1`) в UDP-кадре не передаётся: 12 нулевых байт в
   формате кадра означают IPv4, официальный endpoint декодирует так же.
-- Узел представляется как `user-agent: <platform> sing-box-lx` (`Mac`, `Windows`, `Linux`,
-  `Android`, `iOS`) и шлёт `sing-box-lx` именем приложения в каждом UDP-кадре.
+- **Узел называет платформу и ядро.** TCP-`CONNECT` несёт `user-agent: <platform> sing-box-lx`
+  (`Mac`, `Windows`, `Linux`, `Android`, `iOS`), каждый UDP-кадр — имя приложения `sing-box-lx`.
+  У стрима `_udp2` user-agent — `<platform> _udp2`, у `_check` — `<platform> unknown`.
 
 ## 6.5 Соответствие ключей outbound
 
@@ -1406,18 +1565,22 @@ UDP-поток стрима `_udp2` приходит packet-соединение
 
 ## 6.7 Поведение inbound
 
-- **Ответ на `CONNECT` идёт после dial.** 200 уходит на первом чтении соединения роутером,
-  провал dial — 502 + `X-Warning` (`300 - Connection failed for some reason`, `301 - …` на
+- **Ответ на `CONNECT` идёт после дозвона.** 200 уходит на первом чтении соединения роутером,
+  провал дозвона — 502 + `X-Warning` (`300 - Connection failed for some reason`, `301 - …` на
   недоступный хост, `302 - …` на таймаут), так же, как отвечает официальный endpoint. С
-  route-действием `sniff` роутер читает до dial: 200 уходит раньше, и поздний провал dial
+  route-действием `sniff` роутер читает до дозвона: 200 уходит раньше, и поздний провал дозвона
   выглядит как обычное закрытие стрима.
 - **Неверные учётные данные** → 407 + `proxy-authenticate: Basic realm=Authorization Required`;
-  в логе — адрес источника, учётные данные никогда.
+  в лог (ERROR) пишется адрес источника, без учётных данных.
+- **Число UDP-потоков ограничено.** В одной сессии клиента не больше 1024 потоков (пар
+  адресов), все её стримы `_udp2` вместе; новый сверх предела занимает место того, который
+  дольше всех простаивает.
 - **Это не продукт AdGuard.** Нет правил по `client_random`, нет подписки, нет
   ping/speed-test-хостов, нет reverse proxy, нет ICMP (`CONNECT _icmp` → 404). Любой
   не-туннельный запрос (браузер, сканер) получает 404 с пустым телом и без
   `proxy-authenticate`. HTTP/1.1 не обслуживается.
-- **`allow_private_network_connections = false` endpoint** здесь — route-правило:
+- **Приватную сеть закрывает route-правило.** Оно заменяет
+  `allow_private_network_connections = false` официального endpoint:
 
 ```json
 { "route": { "rules": [ { "inbound": "tt-in", "ip_is_private": true, "action": "reject" } ] } }
@@ -1494,11 +1657,8 @@ UDP-поток стрима `_udp2` приходит packet-соединение
 }
 ```
 
-Loopback-стенд с официальными endpoint и клиентом —
-[`lx-test/trusttunnel/`](../lx-test/trusttunnel/README.md). Официальный клиент соединяется
-с loopback-назначениями напрямую, мимо туннеля, поэтому `check-in` обращается к origin по
-имени `localhost` (`curl --socks5-hostname`): домен уходит в `CONNECT` и резолвится уже нашим
-inbound.
+> 📖 Loopback-стенд с официальными endpoint и клиентом —
+> [`lx-test/trusttunnel/`](../lx-test/trusttunnel/README.ru.md).
 
 ---
 
@@ -1508,12 +1668,13 @@ inbound.
   разворачивают (таблица фич, build-теги, плюс idle-suspend, DNS-группа, VLESS
   `encryption`, `lxd`, наблюдаемость).
 - **[lx-energy.ru.md](lx-energy.ru.md)** — энергомодель, тайминги idle-suspend и
-  рекомендованная мобильная конфигурация (актуально для suspend AWG- и MASQUE-endpoint).
-- **[xray-protocols-explained.ru.md](xray-protocols-explained.ru.md)** — как устроены
-  XHTTP, REALITY, Vision и VLESS `encryption` и как они поддержаны в форке;
-  **[amneziawg-explained.ru.md](amneziawg-explained.ru.md)** — то же для AmneziaWG,
-  включая бюджет MTU.
-- Feature-спеки: [XHTTP](../SPECS/FEATURES/002-XHTTP/), [AWG](../SPECS/FEATURES/003-AWG/),
-  [MASQUE/WARP](../SPECS/FEATURES/009-MASQUE_WARP/), [REALITY](../SPECS/FEATURES/017-REALITY/),
-  [VLESS_ENCRYPTION](../SPECS/FEATURES/012-VLESS_ENCRYPTION/),
-  [TRUSTTUNNEL](../SPECS/FEATURES/018-TRUSTTUNNEL/).
+  рекомендованная мобильная конфигурация (актуально для suspend AWG-endpoint).
+- **[xray-protocols-explained.ru.md](xray-protocols-explained.ru.md)** — как устроены XHTTP,
+  REALITY, Vision и VLESS `encryption` и как они поддержаны в форке. То же для других протоколов:
+  [amneziawg-explained.ru.md](amneziawg-explained.ru.md),
+  [masque-explained.ru.md](masque-explained.ru.md),
+  [trusttunnel-protocols-explained.ru.md](trusttunnel-protocols-explained.ru.md).
+- Спеки фич: [XHTTP](../SPECS/FEATURES/002-XHTTP/FEATURE.ru.md),
+  [AmneziaWG](../SPECS/FEATURES/003-AWG/FEATURE.ru.md), [MASQUE / WARP](../SPECS/FEATURES/009-MASQUE_WARP/FEATURE.ru.md),
+  [REALITY](../SPECS/FEATURES/017-REALITY/FEATURE.ru.md), [VLESS `encryption`](../SPECS/FEATURES/012-VLESS_ENCRYPTION/FEATURE.ru.md),
+  [TrustTunnel](../SPECS/FEATURES/018-TRUSTTUNNEL/FEATURE.ru.md).
