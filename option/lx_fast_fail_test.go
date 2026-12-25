@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,34 @@ func TestFastFail_K2_K3_K4_Forms(t *testing.T) {
 	}
 }
 
+func TestFastFail_SafetyDefaults(t *testing.T) {
+	for _, test := range []struct {
+		block                   string
+		ipv6Only, confirmedOnly bool
+	}{
+		{`true`, false, false},
+		{`{}`, false, false},
+		{`{"ipv6_only":false,"ipv6_probe":{"confirmed_only":false}}`, false, false},
+		{`{"ipv6_only":true}`, true, false},
+		{`{"ipv6_probe":{"confirmed_only":true}}`, false, true},
+		{`{"ipv6_only":true,"ipv6_probe":{"confirmed_only":true}}`, true, true},
+	} {
+		options, resolved := mustResolveLX(t, fastFailConfig(test.block, `{"ip_version":[6]}`))
+		checks := sniffLookahead(t, options, 1).Checks(resolved.FastFail)
+		if checks.IPv6Only != test.ipv6Only || checks.Probe == nil || checks.Probe.ConfirmedOnly != test.confirmedOnly {
+			t.Fatalf("%s: unexpected safety settings %+v", test.block, checks)
+		}
+		whole, err := json.Marshal(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, again := mustResolveLX(t, string(whole))
+		if !reflect.DeepEqual(resolved.FastFail, again.FastFail) {
+			t.Fatalf("round trip: %s", whole)
+		}
+	}
+}
+
 func TestFastFail_K4_ProbeLists(t *testing.T) {
 	t.Parallel()
 	// A list given replaces the default; exclude: [] probes every type.
@@ -140,6 +169,12 @@ func TestFastFail_K6_LoadErrors(t *testing.T) {
 		want  string
 	}{
 		{`1`, "lx.fast_fail must be true, false or an object"},
+		{`{"ipv6_only":1}`, "lx.fast_fail.ipv6_only"},
+		{`{"ipv6_only":"true"}`, "lx.fast_fail.ipv6_only"},
+		{`{"ipv6_only":{}}`, "lx.fast_fail.ipv6_only"},
+		{`{"ipv6_probe":{"confirmed_only":1}}`, "lx.fast_fail.ipv6_probe.confirmed_only"},
+		{`{"ipv6_probe":{"confirmed_only":"true"}}`, "lx.fast_fail.ipv6_probe.confirmed_only"},
+		{`{"ipv6_probe":{"confirmed_only":{}}}`, "lx.fast_fail.ipv6_probe.confirmed_only"},
 		{`"true"`, "lx.fast_fail must be true, false or an object"},
 		{`[]`, "lx.fast_fail must be true, false or an object"},
 		{`{"ipv6":true}`, "lx.fast_fail: unknown key ipv6"},
@@ -348,7 +383,16 @@ func TestFastFail_Schema(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, fragment := range []string{`"allowed_ips"`, `"ip_version"`, `"network"`} {
+		fragments := []string{`"allowed_ips"`, `"ip_version"`, `"network"`}
+		if root == reflect.TypeFor[LXOptions]() {
+			for _, field := range []string{"ipv6_only", "confirmed_only"} {
+				pattern := `"` + field + `"\s*:\s*\{\s*"type"\s*:\s*"boolean"`
+				if !regexp.MustCompile(pattern).Match(content) {
+					t.Fatalf("schema field %s must be boolean", field)
+				}
+			}
+		}
+		for _, fragment := range fragments {
 			if !strings.Contains(string(content), fragment) {
 				t.Fatalf("%s schema lacks %s", root, fragment)
 			}

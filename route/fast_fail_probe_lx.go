@@ -162,7 +162,10 @@ func (p *fastFailProbesLx) judge(outbound adapter.Outbound, probe bool) string {
 	p.access.Lock()
 	mark := p.markLocked(outbound)
 	state := mark.state
-	pass := mark.noAnswer && fastFailWholePacketsLx(outbound)
+	if p.config.ConfirmedOnly && p.aged(mark) {
+		state = fastFailMarkUnknownLx
+	}
+	pass := p.config.ConfirmedOnly || (mark.noAnswer && fastFailWholePacketsLx(outbound))
 	if probe && p.dueLocked(mark) {
 		p.startLocked(mark)
 	}
@@ -268,7 +271,7 @@ func (p *fastFailProbesLx) run(mark *fastFailMarkLx, path string, generation uin
 	p.access.Lock()
 	defer p.access.Unlock()
 	mark.probing = false
-	if p.markLocked(outbound) != mark || mark.path != path || mark.generation != generation {
+	if p.marks[outbound.Tag()] != mark || p.markLocked(outbound) != mark || mark.path != path || mark.generation != generation {
 		return
 	}
 	if outcome.state == fastFailMarkUnknownLx {

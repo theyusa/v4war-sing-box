@@ -22,6 +22,7 @@ import (
 // or an object {auto, ipv6_probe}. Value is set for the boolean forms; an
 // object sets the keys it names, a key not named takes its default (K2).
 type LXFastFail struct {
+	IPv6Only  *bool
 	Value     *bool
 	Auto      *LXFastFailAuto
 	IPv6Probe *LXFastFailIPv6Probe
@@ -40,11 +41,12 @@ type LXFastFailAuto struct {
 // object of exclude, addresses, ttl, timeout; a key not named takes its
 // default, a list given replaces the default list.
 type LXFastFailIPv6Probe struct {
-	Value     *bool
-	Exclude   *[]string
-	Addresses *[]string
-	TTL       *badoption.Duration
-	Timeout   *badoption.Duration
+	ConfirmedOnly *bool
+	Value         *bool
+	Exclude       *[]string
+	Addresses     *[]string
+	TTL           *badoption.Duration
+	Timeout       *badoption.Duration
 }
 
 // The defaults of K1.
@@ -89,6 +91,12 @@ func (o *LXFastFail) UnmarshalJSON(content []byte) error {
 	for _, key := range lxSortedKeys(keys) {
 		raw := keys[key]
 		switch key {
+		case "ipv6_only":
+			value, isBool, _ := lxBoolOrObject(raw)
+			if !isBool {
+				return E.New("lx.fast_fail.ipv6_only must be a boolean")
+			}
+			options.IPv6Only = &value
 		case "auto":
 			var auto LXFastFailAuto
 			if err := auto.unmarshal(raw); err != nil {
@@ -158,6 +166,12 @@ func (o *LXFastFailIPv6Probe) unmarshal(content []byte) error {
 	for _, key := range lxSortedKeys(keys) {
 		raw := keys[key]
 		switch key {
+		case "confirmed_only":
+			value, isBool, _ := lxBoolOrObject(raw)
+			if !isBool {
+				return E.New("lx.fast_fail.ipv6_probe.confirmed_only must be a boolean")
+			}
+			options.ConfirmedOnly = &value
 		case "exclude":
 			types, ok := lxStringList(raw)
 			if !ok {
@@ -249,6 +263,7 @@ func lxSortedKeys(keys map[string]json.RawMessage) []string {
 }
 
 type lxFastFailObject struct {
+	IPv6Only  *bool                `json:"ipv6_only,omitempty"`
 	Auto      *LXFastFailAuto      `json:"auto,omitempty"`
 	IPv6Probe *LXFastFailIPv6Probe `json:"ipv6_probe,omitempty"`
 }
@@ -260,10 +275,11 @@ type lxFastFailAutoObject struct {
 }
 
 type lxFastFailIPv6ProbeObject struct {
-	Exclude   *[]string           `json:"exclude,omitempty"`
-	Addresses *[]string           `json:"addresses,omitempty"`
-	TTL       *badoption.Duration `json:"ttl,omitempty"`
-	Timeout   *badoption.Duration `json:"timeout,omitempty"`
+	ConfirmedOnly *bool               `json:"confirmed_only,omitempty"`
+	Exclude       *[]string           `json:"exclude,omitempty"`
+	Addresses     *[]string           `json:"addresses,omitempty"`
+	TTL           *badoption.Duration `json:"ttl,omitempty"`
+	Timeout       *badoption.Duration `json:"timeout,omitempty"`
 }
 
 // MarshalJSON gives the canonical form (K9): true stays true, an object keeps
@@ -272,7 +288,7 @@ func (o LXFastFail) MarshalJSON() ([]byte, error) {
 	if o.Value != nil {
 		return json.Marshal(*o.Value)
 	}
-	return json.Marshal(lxFastFailObject{Auto: o.Auto, IPv6Probe: o.IPv6Probe})
+	return json.Marshal(lxFastFailObject{IPv6Only: o.IPv6Only, Auto: o.Auto, IPv6Probe: o.IPv6Probe})
 }
 
 func (o LXFastFailAuto) MarshalJSON() ([]byte, error) {
@@ -290,7 +306,7 @@ func (o LXFastFailIPv6Probe) MarshalJSON() ([]byte, error) {
 	if o.Value != nil {
 		return json.Marshal(*o.Value)
 	}
-	return json.Marshal(lxFastFailIPv6ProbeObject{Exclude: o.Exclude, Addresses: o.Addresses, TTL: o.TTL, Timeout: o.Timeout})
+	return json.Marshal(lxFastFailIPv6ProbeObject{ConfirmedOnly: o.ConfirmedOnly, Exclude: o.Exclude, Addresses: o.Addresses, TTL: o.TTL, Timeout: o.Timeout})
 }
 
 func (o *LXFastFailIPv6Probe) UnmarshalJSON(content []byte) error {
@@ -304,11 +320,13 @@ func (o LXFastFail) DescribeSchema(builder schema.Builder) (*schema.Node, error)
 		auto.Properties.Put("allowed_ips", schema.BooleanNode())
 		auto.Properties.Put("network", schema.BooleanNode())
 		probe := schema.StrictObject()
+		probe.Properties.Put("confirmed_only", schema.BooleanNode())
 		probe.Properties.Put("exclude", &schema.Node{Type: "array", Items: &schema.Node{Type: "string"}})
 		probe.Properties.Put("addresses", &schema.Node{Type: "array", Items: &schema.Node{Type: "string"}})
 		probe.Properties.Put("ttl", &schema.Node{Type: "string"})
 		probe.Properties.Put("timeout", &schema.Node{Type: "string"})
 		object := schema.StrictObject()
+		object.Properties.Put("ipv6_only", schema.BooleanNode())
 		object.Properties.Put("auto", schema.AnyOf(schema.BooleanNode(), auto))
 		object.Properties.Put("ipv6_probe", schema.AnyOf(schema.BooleanNode(), probe))
 		return schema.AnyOf(schema.BooleanNode(), object), nil
@@ -326,6 +344,7 @@ func (o *LXFastFail) Resolve() LXFastFailResolved {
 		auto, probe = nil, nil
 	}
 	resolved := LXFastFailResolved{
+		IPv6Only:   o.Value == nil && lxTrue(o.IPv6Only),
 		IPVersion:  auto.check(func(a *LXFastFailAuto) *bool { return a.IPVersion }),
 		AllowedIPs: auto.check(func(a *LXFastFailAuto) *bool { return a.AllowedIPs }),
 		Network:    auto.check(func(a *LXFastFailAuto) *bool { return a.Network }),
@@ -356,6 +375,7 @@ func (o *LXFastFailIPv6Probe) resolve() *LXFastFailProbeResolved {
 	}
 	exclude, addresses := lxFastFailDefaultExclude, lxFastFailDefaultAddresses
 	if o != nil && o.Value == nil {
+		resolved.ConfirmedOnly = lxTrue(o.ConfirmedOnly)
 		if o.Exclude != nil {
 			exclude = *o.Exclude
 		}
@@ -384,6 +404,7 @@ func (o *LXFastFailIPv6Probe) resolve() *LXFastFailProbeResolved {
 // the checks of auto and the IPv6 probe (K5). Probe carries the parameters of
 // the probe; it stays set when a tcp_lookahead line narrows IPv6Probe off.
 type LXFastFailResolved struct {
+	IPv6Only   bool
 	IPVersion  bool
 	AllowedIPs bool
 	Network    bool
@@ -393,10 +414,11 @@ type LXFastFailResolved struct {
 
 // LXFastFailProbeResolved is the resolved lx.fast_fail.ipv6_probe (K4).
 type LXFastFailProbeResolved struct {
-	Exclude   map[string]bool
-	Addresses []netip.Addr
-	TTL       time.Duration
-	Timeout   time.Duration
+	ConfirmedOnly bool
+	Exclude       map[string]bool
+	Addresses     []netip.Addr
+	TTL           time.Duration
+	Timeout       time.Duration
 }
 
 // Enabled reports whether fast-fail is on: F is not empty (C1, K5).
@@ -553,6 +575,7 @@ func (o *LXTCPLookahead) Checks(fastFail LXFastFailResolved) LXFastFailResolved 
 	}
 	listed := len(o.IPVersion) > 0
 	return LXFastFailResolved{
+		IPv6Only:   fastFail.IPv6Only,
 		IPVersion:  listed && fastFail.IPVersion,
 		AllowedIPs: lxTrue(o.AllowedIPs) && fastFail.AllowedIPs,
 		Network:    lxTrue(o.Network) && fastFail.Network,

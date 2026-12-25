@@ -836,6 +836,69 @@ func TestFastFail_PR7_EndpointDetour(t *testing.T) {
 }
 
 // PR2, PR7: an outbound created again starts unknown.
+func TestFastFail_ConfirmedOnly(t *testing.T) {
+	fastFail := ffAll(t)
+	fastFail.Probe.ConfirmedOnly = true
+	router := newFastFailProbeRouterLx(t, fastFail, "vless-node", `[]`)
+	p := router.fastFailProbeLx
+	outbound := router.manager.outbounds["vless-node"]
+	if p.judge(outbound, false) != "" {
+		t.Fatal("unknown must pass")
+	}
+	p.access.Lock()
+	mark := p.markLocked(outbound)
+	mark.state = fastFailMarkFailsLx
+	mark.at = p.now()
+	p.access.Unlock()
+	if p.judge(outbound, false) == "" {
+		t.Fatal("fresh failure must reject")
+	}
+	p.access.Lock()
+	mark.at = p.now().Add(-p.config.TTL)
+	p.access.Unlock()
+	if p.judge(outbound, false) != "" {
+		t.Fatal("expired failure must pass")
+	}
+}
+
+func TestFastFail_PathGenerationABA(t *testing.T) {
+	router := newFastFailProbeRouterLx(t, ffAll(t), "vless-node", `[]`)
+	p := router.fastFailProbeLx
+	outbound := router.manager.outbounds["vless-node"]
+	path := "A"
+	p.path = func(adapter.Outbound) string { return path }
+	p.access.Lock()
+	mark := p.markLocked(outbound)
+	generation := mark.generation
+	path = "B"
+	p.markLocked(outbound)
+	path = "A"
+	p.markLocked(outbound)
+	p.access.Unlock()
+	p.run(mark, "A", generation, nil)
+	p.access.Lock()
+	defer p.access.Unlock()
+	if mark.state != fastFailMarkUnknownLx {
+		t.Fatal("stale probe survived A-B-A path change")
+	}
+}
+func TestFastFail_StaleObjectCannotReplaceCurrentMark(t *testing.T) {
+	router := newFastFailProbeRouterLx(t, ffAll(t), "vless-node", `[]`)
+	p := router.fastFailProbeLx
+	old := router.manager.outbounds["vless-node"]
+	replacement := &ffOutbound{C.TypeVLESS, "vless-node"}
+	p.access.Lock()
+	oldMark := p.markLocked(old)
+	current := p.markLocked(replacement)
+	current.state = fastFailMarkWorksLx
+	p.access.Unlock()
+	p.run(oldMark, oldMark.path, oldMark.generation, nil)
+	p.access.Lock()
+	defer p.access.Unlock()
+	if p.marks["vless-node"] != current || current.state != fastFailMarkWorksLx {
+		t.Fatal("stale probe replaced the current outbound mark")
+	}
+}
 func TestFastFail_PR7_NewObjectStartsUnknown(t *testing.T) {
 	router := newFastFailProbeRouterLx(t, ffAll(t), "vless-node", `[]`)
 	ffRun(t, router.Router, ffCase{name: "unknown", destination: ffGlobalV6, want: ffReject})

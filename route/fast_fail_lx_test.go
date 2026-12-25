@@ -304,6 +304,52 @@ func TestFastFail_S4_S5_S6_FinalWithoutIPv6(t *testing.T) {
 	ffRun(t, router, ffCase{name: "S6 no key", destination: ffV6, want: ffContinue})
 }
 
+func TestFastFail_IPv6Only(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		checks := ffOn
+		checks.IPv6Only = restricted
+		router, _ := newFastFailRouterLx(t, checks, "wg-10", `[{"action":"sniff","tcp_lookahead":true}]`)
+		want := ffReject
+		if restricted {
+			want = ffContinue
+		}
+		ffRun(t, router, ffCase{name: "IPv4 outside allowed_ips", destination: ffGoogle, want: want})
+		router, _ = newFastFailRouterLx(t, checks, "wg-v4", `[{"action":"sniff","tcp_lookahead":{"ip_version":[6]}}]`)
+		ffRun(t, router, ffCase{name: "IPv6 remains rejected", destination: ffV6, want: ffReject})
+	}
+}
+
+func TestFastFail_IPv6OnlyRouteAndFinal(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		checks := ffOn
+		checks.IPv6Only = restricted
+		want := ffReject
+		if restricted {
+			want = ffFlowed
+		}
+		for _, rules := range []string{`[]`, `[{"outbound":"wg-10"}]`} {
+			router, _ := newFastFailRouterLx(t, checks, "wg-10", rules)
+			ffRun(t, router,
+				ffCase{name: "TCP IPv4", destination: ffGoogle, want: want},
+				ffCase{name: "UDP IPv4", network: N.NetworkUDP, destination: ffGoogle, firstPacket: []byte{1, 2, 3}, want: want},
+			)
+		}
+	}
+}
+
+func TestFastFail_TCPDNSLookahead(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		checks := ffOn
+		checks.IPv6Only = restricted
+		router, _ := newFastFailRouterLx(t, checks, "wg-v4", `[{"action":"sniff","tcp_lookahead":true},{"protocol":"dns","action":"hijack-dns"}]`)
+		want := ffReject
+		if restricted {
+			want = ffContinue
+		}
+		ffRun(t, router, ffCase{name: "TCP DNS", destination: "[2001:db8::53]:53", want: want}, ffCase{name: "HTTPS", destination: ffV6, want: ffReject})
+	}
+}
+
 func TestFastFail_S7_T2_RouteWithoutSniff(t *testing.T) {
 	router, _ := newFastFailRouterLx(t, ffOn, "direct-out", `[{"outbound":"wg-v4"}]`)
 	ffRun(t, router,

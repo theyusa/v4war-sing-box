@@ -217,7 +217,7 @@ func (r *Router) fastFailRefuseLx(ctx context.Context, metadata *adapter.Inbound
 		return adapter.PreMatchResult{}, false
 	}
 	address, version, judged := fastFailDestinationLx(metadata, packetDestination)
-	if !judged {
+	if !judged || (checks.IPv6Only && version != 6) {
 		return adapter.PreMatchResult{}, false
 	}
 	reason := r.fastFailJudgeLx(outbound, metadata.Network, address, version, checks, 0)
@@ -252,6 +252,10 @@ func (r *Router) preMatchFlowLx(ctx context.Context, metadata *adapter.InboundCo
 func (r *Router) fastFailEnterLx(metadata *adapter.InboundContext, packetDestination M.Socksaddr, action *R.RuleActionSniff) fastFailLookaheadLx {
 	if metadata.Network != N.NetworkTCP || !r.fastFailLx.Enabled() ||
 		!action.TCPLookaheadLx.Admits(fastFailPacketVersionLx(packetDestination)) {
+		return fastFailLookaheadLx{}
+	}
+	// Automatic IPv6-only mode must not preempt TCP DNS sniffing and hijacking.
+	if r.fastFailLx.IPv6Only && packetDestination.Port == 53 {
 		return fastFailLookaheadLx{}
 	}
 	return fastFailLookaheadLx{active: true, checks: action.TCPLookaheadLx.Checks(r.fastFailLx)}
