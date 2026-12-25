@@ -93,3 +93,35 @@ func TestTraceFreshOptionsNoTrace_LX(t *testing.T) {
 		traceFreshOptions(context.Background(), adapter.DNSQueryOptions{})
 	}))
 }
+
+func TestClearCacheAcrossExchange(t *testing.T) {
+	client, transport := freshTestClient()
+	ctx := context.Background()
+	lookup := func(domain string) {
+		t.Helper()
+		_, err := client.Lookup(ctx, transport, domain, freshLookupOptions, nil)
+		require.NoError(t, err)
+	}
+	lookup("warm.example")
+	lookup("warm.example")
+	require.Equal(t, 1, transport.exchanges)
+
+	query := new(mDNS.Msg).SetQuestion("pending.example.", mDNS.TypeA)
+	op, _, status, err := client.beginExchange(ctx, transport, query, freshLookupOptions, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, exchangeReady, status)
+	defer op.release()
+	response, err := transport.Exchange(ctx, query)
+	require.NoError(t, err)
+	client.ClearCache()
+	lookup("warm.example")
+	require.Equal(t, 3, transport.exchanges)
+
+	_, err = client.finishExchange(transport, op, response)
+	require.NoError(t, err)
+	op.release()
+	lookup("pending.example")
+	require.Equal(t, 4, transport.exchanges, "discard pre-reset writes")
+	lookup("pending.example")
+	require.Equal(t, 4, transport.exchanges, "cache post-reset answers")
+}

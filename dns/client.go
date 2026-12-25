@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -36,6 +37,9 @@ var (
 var _ adapter.DNSClient = (*Client)(nil)
 
 type Client struct {
+	// Serializes invalidation with writes, including enqueueing persistent records.
+	cacheAccess       sync.RWMutex
+	cacheGeneration   uint64
 	ctx               context.Context
 	timeout           time.Duration
 	disableCache      bool
@@ -91,6 +95,7 @@ func NewClient(options ClientOptions) *Client {
 }
 
 type dnsCacheKey struct {
+	generation uint64 // local only; persistent records are purged by ClearCache
 	dns.Question
 	transportTag string
 	clientSubnet netip.Prefix
@@ -124,7 +129,11 @@ func (c *Client) newCacheKey(transport adapter.DNSTransport, question dns.Questi
 			clientSubnet = clientSubnetFromMessage(message)
 		}
 	}
+	c.cacheAccess.RLock()
+	generation := c.cacheGeneration
+	c.cacheAccess.RUnlock()
 	return dnsCacheKey{
+		generation:   generation,
 		Question:     question,
 		transportTag: transport.Tag(),
 		clientSubnet: clientSubnet,
@@ -512,6 +521,9 @@ func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, dom
 }
 
 func (c *Client) ClearCache() {
+	c.cacheAccess.Lock()
+	defer c.cacheAccess.Unlock()
+	c.cacheGeneration++
 	if c.cache != nil {
 		c.cache.Purge()
 	}
@@ -532,6 +544,11 @@ func sortAddresses(response4 []netip.Addr, response6 []netip.Addr, strategy C.Do
 }
 
 func (c *Client) storeCache(key dnsCacheKey, message *dns.Msg, timeToLive uint32) {
+	c.cacheAccess.RLock()
+	defer c.cacheAccess.RUnlock()
+	if key.generation != c.cacheGeneration {
+		return
+	}
 	if timeToLive == 0 {
 		return
 	}
