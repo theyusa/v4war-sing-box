@@ -77,7 +77,7 @@ func (h *Outbound) retryIPv4(ctx context.Context, generation uint64, network str
 	if err != nil {
 		return nil, originalErr
 	}
-	if ctx.Err() != nil || h.fallbackNetworkGeneration() != generation || !h.physicalIPv4FallbackAvailable() || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) {
+	if ctx.Err() != nil || !h.physicalIPv4FallbackAvailable() || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) || h.fallbackNetworkGeneration() != generation {
 		return nil, originalErr
 	}
 	for _, address := range v4 {
@@ -85,7 +85,16 @@ func (h *Outbound) retryIPv4(ctx context.Context, generation uint64, network str
 			continue
 		}
 		// A single attempt, via the same direct dialer. Keep the original TLS/HTTP payload.
+		if h.fallbackNetworkGeneration() != generation {
+			return nil, originalErr
+		}
 		retryConn, retryErr := h.dialer.DialContext(ctx, N.NetworkTCP, M.SocksaddrFrom(address, destination.Port))
+		if h.fallbackNetworkGeneration() != generation || ctx.Err() != nil || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) {
+			if retryConn != nil {
+				_ = retryConn.Close()
+			}
+			return nil, originalErr
+		}
 		if retryErr != nil {
 			return retryConn, errors.Join(originalErr, retryErr)
 		}

@@ -203,3 +203,25 @@ func TestFallbackRejectsNetworkChangeDuringOriginalDial(t *testing.T) {
 	require.Empty(t, dns.calls)
 	require.Len(t, d.targets, 1)
 }
+
+func TestFallbackRejectsNetworkChangeDuringRetryDial(t *testing.T) {
+	v6 := netip.MustParseAddr("2606:4700::1111")
+	n := &fallbackTestNetwork{current: &adapter.NetworkInterface{PhysicalIPv4: adapter.PhysicalIPConfigured, PhysicalIPv6: adapter.PhysicalIPUnavailable}}
+	dns := &fallbackTestDNS{v6: []netip.Addr{v6}, v4: []netip.Addr{netip.MustParseAddr("1.1.1.1")}}
+	d := &fallbackTestDialer{}
+	d.onDial = func() {
+		if len(d.targets) == 2 {
+			n.generation += 2
+		}
+	}
+	h := &Outbound{Adapter: outbound.NewAdapter(C.TypeDirect, "direct", []string{N.NetworkTCP}, nil), ctx: service.ContextWith[adapter.DNSRouter](t.Context(), dns), logger: log.NewNOPFactory().Logger(), network: n, dialer: d, adaptiveIPv4FallbackServers: []string{"direct-dns"}}
+	ctx := adapter.WithContext(t.Context(), &adapter.InboundContext{InboundType: C.TypeTun, RouteOutbound: "direct", Protocol: C.ProtocolTLS, Domain: "example.org", SniffedDomain: "example.org"})
+	conn, err := h.DialParallelNetwork(ctx, N.NetworkTCP, M.SocksaddrFrom(v6, 443), nil, nil, 0)
+	if conn != nil {
+		conn.Close()
+	}
+	require.ErrorIs(t, err, syscall.ENETUNREACH)
+	require.Nil(t, conn)
+	require.Len(t, dns.calls, 2)
+	require.Len(t, d.targets, 2)
+}
