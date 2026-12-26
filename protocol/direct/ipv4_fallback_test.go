@@ -21,19 +21,26 @@ import (
 
 type fallbackTestNetwork struct {
 	adapter.NetworkManager
-	current *adapter.NetworkInterface
+	current    *adapter.NetworkInterface
+	generation uint64
 }
 
 func (n *fallbackTestNetwork) DefaultNetworkInterface() *adapter.NetworkInterface { return n.current }
 
+func (n *fallbackTestNetwork) NetworkGeneration() uint64 { return n.generation }
+
 type fallbackTestDNS struct {
 	adapter.DNSRouter
-	calls  []C.DomainStrategy
-	v6, v4 []netip.Addr
+	calls    []C.DomainStrategy
+	onLookup func()
+	v6, v4   []netip.Addr
 }
 
 func (d *fallbackTestDNS) Lookup(ctx context.Context, domain string, opts adapter.DNSQueryOptions) ([]netip.Addr, error) {
 	d.calls = append(d.calls, opts.Strategy)
+	if d.onLookup != nil {
+		d.onLookup()
+	}
 	if domain != "example.org" || len(opts.AllowedTransportTags) != 1 || opts.AllowedTransportTags[0] != "direct-dns" {
 		return nil, errors.New("unexpected DNS policy")
 	}
@@ -72,6 +79,17 @@ func TestControlledIPv4Fallback(t *testing.T) {
 		success        bool
 	}{
 		{"eligible", nil, N.NetworkTCP, syscall.ENETUNREACH, 2, 1, true},
+		{"network ABA during DNS", func(_ *Outbound, _ *adapter.InboundContext, n *fallbackTestNetwork, d *fallbackTestDNS, _ *fallbackTestDialer) {
+			d.onLookup = func() {
+				if len(d.calls) == 1 {
+					a := n.current
+					n.current = nil
+					n.generation++
+					n.current = a
+					n.generation++
+				}
+			}
+		}, N.NetworkTCP, syscall.ENETUNREACH, 2, 0, false},
 		{"host unreachable", nil, N.NetworkTCP, syscall.EHOSTUNREACH, 2, 1, true},
 		{"refused", nil, N.NetworkTCP, syscall.ECONNREFUSED, 0, 0, false},
 		{"udp", nil, N.NetworkUDP, syscall.ENETUNREACH, 0, 0, false},

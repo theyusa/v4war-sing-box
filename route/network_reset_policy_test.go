@@ -229,6 +229,7 @@ func TestRapidInterfaceABAOnlyResetsLatestGeneration(t *testing.T) {
 				platform.release <- struct{}{}
 				<-platform.entered
 				require.Zero(t, router.resets, "obsolete A generation must not reset the latest A")
+				require.Equal(t, uint64(3), nm.NetworkGeneration())
 				close(platform.release)
 				synctest.Wait()
 				require.Equal(t, 1, router.resets)

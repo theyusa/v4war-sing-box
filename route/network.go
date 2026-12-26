@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -71,6 +72,7 @@ type NetworkManager struct {
 	interfaceUpdateCancel   context.CancelFunc
 	bindInterface           common.TypedValue[*control.Interface]
 	networkResetPending     bool
+	networkGeneration       atomic.Uint64
 	resetRunAccess          sync.Mutex
 	powerUpdateAccess       sync.Mutex
 	powerUpdateCancel       context.CancelFunc
@@ -189,6 +191,7 @@ func (r *NetworkManager) Start(stage adapter.StartStage, scope *adapter.Scope) e
 			if !r.autoDetectInterface && r.defaultOptions.BindInterface != "" {
 				bindInterface, err := r.interfaceFinder.ByName(r.defaultOptions.BindInterface)
 				if err == nil && bindInterface.Flags&net.FlagUp != 0 {
+					r.networkGeneration.Add(1)
 					r.bindInterface.Store(bindInterface)
 				}
 				bindInterfaceUpdateElement := r.interfaceFinder.RegisterInterfaceUpdateCallback(r.notifyBindInterfaceUpdate)
@@ -573,7 +576,11 @@ func (r *NetworkManager) ReleaseMemory(ctx context.Context) {
 	}
 }
 
+// NetworkGeneration changes on every observed default path transition, including loss.
+func (r *NetworkManager) NetworkGeneration() uint64 { return r.networkGeneration.Load() }
+
 func (r *NetworkManager) notifyInterfaceUpdate(_ *control.Interface, _ int) {
+	r.networkGeneration.Add(1)
 	r.interfaceUpdateAccess.Lock()
 	defer r.interfaceUpdateAccess.Unlock()
 	r.networkResetPending = true
@@ -595,6 +602,7 @@ func (r *NetworkManager) notifyBindInterfaceUpdate(interfaces []control.Interfac
 	if !tun.InterfaceChanged(r.bindInterface.Load(), bindInterface) {
 		return
 	}
+	r.networkGeneration.Add(1)
 	r.bindInterface.Store(bindInterface)
 	r.networkResetPending = true
 	if r.startedCtx != nil {

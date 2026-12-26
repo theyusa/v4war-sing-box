@@ -52,6 +52,11 @@ func (h *Outbound) retryIPv4(ctx context.Context, network string, destination M.
 		return conn, originalErr
 	}
 	metadata := adapter.ContextFrom(ctx)
+	generationSource, hasGeneration := h.network.(interface{ NetworkGeneration() uint64 })
+	var generation uint64
+	if hasGeneration {
+		generation = generationSource.NetworkGeneration()
+	}
 	originalNetwork := h.network.DefaultNetworkInterface()
 	dnsRouter := service.FromContext[adapter.DNSRouter](h.ctx)
 	if dnsRouter == nil {
@@ -70,7 +75,7 @@ func (h *Outbound) retryIPv4(ctx context.Context, network string, destination M.
 	if err != nil {
 		return nil, originalErr
 	}
-	if ctx.Err() != nil || !h.physicalIPv4FallbackAvailable() || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) {
+	if ctx.Err() != nil || (hasGeneration && generationSource.NetworkGeneration() != generation) || !h.physicalIPv4FallbackAvailable() || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) {
 		return nil, originalErr
 	}
 	for _, address := range v4 {
