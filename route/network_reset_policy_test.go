@@ -201,3 +201,45 @@ func TestNetworkLossDuringResetPolicyLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestRapidInterfaceABAOnlyResetsLatestGeneration(t *testing.T) {
+	for _, fullReset := range []bool{false, true} {
+		name := "preserve"
+		if fullReset {
+			name = "full"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := pause.WithDefaultManager(t.Context())
+				dns := new(networkResetPolicyTestDNS)
+				ctx = service.ContextWith[adapter.DNSRouter](ctx, dns)
+				router := new(networkResetPolicyTestRouter)
+				connections := new(countingConnectionManager)
+				a := &control.Interface{Name: "wlan0", Index: 12}
+				b := &control.Interface{Name: "rmnet0", Index: 13}
+				monitor := &resetPolicyDefaultMonitor{iface: a}
+				platform := &blockingResetPolicyPlatform{networkResetPolicyTestPlatform: networkResetPolicyTestPlatform{fullReset: fullReset}, entered: make(chan struct{}), release: make(chan struct{})}
+				nm := &NetworkManager{ctx: ctx, startedCtx: ctx, logger: log.NewNOPFactory().Logger(), router: router, platformInterface: platform, connectionManager: connections, endpoint: &networkResetPolicyTestEndpoints{}, inbound: &networkResetPolicyTestInbounds{}, outbound: &networkResetPolicyTestOutbounds{}, interfaceMonitor: monitor, pauseManager: service.FromContext[pause.Manager](ctx)}
+				nm.notifyInterfaceUpdate(a, 0)
+				<-platform.entered
+				monitor.iface = b
+				nm.notifyInterfaceUpdate(b, 0)
+				monitor.iface = a
+				nm.notifyInterfaceUpdate(a, 0)
+				platform.release <- struct{}{}
+				<-platform.entered
+				require.Zero(t, router.resets, "obsolete A generation must not reset the latest A")
+				close(platform.release)
+				synctest.Wait()
+				require.Equal(t, 1, router.resets)
+				require.False(t, nm.networkResetPending)
+				if fullReset {
+					require.Equal(t, 1, connections.closeAllCalls)
+				} else {
+					require.Zero(t, connections.closeAllCalls)
+					require.Equal(t, 1, dns.clears)
+				}
+			})
+		})
+	}
+}
