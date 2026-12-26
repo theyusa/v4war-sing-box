@@ -75,9 +75,10 @@ type member struct {
 // memberRecord is the per-member TTL record pair. Guarded by
 // Transport.access; slices are pruned lazily on read.
 type memberRecord struct {
-	errors  []time.Time
-	wins    []time.Time
-	lastRTT time.Duration // last successful probe; 0 = never measured
+	errorOrder uint64
+	errors     []time.Time
+	wins       []time.Time
+	lastRTT    time.Duration // last successful probe; 0 = never measured
 }
 
 type Transport struct {
@@ -90,13 +91,14 @@ type Transport struct {
 	errorTTL   time.Duration
 	winTTL     time.Duration
 
-	access   sync.Mutex
-	members  []*member      // set once by Start
-	hosts    []*hostsMember // set once by Start
-	records  map[string]*memberRecord
-	current  string // sticky target (stable/fastest); "" = not chosen yet
-	election bool   // fastest: an election fan is in flight (single-flight)
-	gen      int    // bumped by Reset; a finishing fan from an older gen drops state writes
+	errorSequence uint64
+	access        sync.Mutex
+	members       []*member      // set once by Start
+	hosts         []*hostsMember // set once by Start
+	records       map[string]*memberRecord
+	current       string // sticky target (stable/fastest); "" = not chosen yet
+	election      bool   // fastest: an election fan is in flight (single-flight)
+	gen           int    // bumped by Reset; a finishing fan from an older gen drops state writes
 }
 
 func NewTransport(ctx context.Context, logger log.ContextLogger, tag string, options option.GroupDNSServerOptions) (adapter.DNSTransport, error) {
@@ -268,6 +270,8 @@ func (t *Transport) noteError(tag string, gen int) {
 		return
 	}
 	record := t.recordLocked(tag)
+	t.errorSequence++
+	record.errorOrder = t.errorSequence
 	record.errors = appendCapped(record.errors, time.Now())
 	record.wins = nil
 }
@@ -410,28 +414,28 @@ func (t *Transport) fastestCandidatesLocked(clean []*member, now time.Time) ([]*
 }
 
 // leastDirtyLocked picks the survival target: fewest live errors, tie broken
-// by the OLDEST last error, full tie — randomly. members must be non-empty
+// by the OLDEST recorded failure sequence, full tie — randomly. members must be non-empty
 // (selectTarget gates the empty-members case before any picker runs).
 func (t *Transport) leastDirtyLocked(now time.Time) *member {
 	var (
 		best      []*member
 		bestCount = -1
-		bestLast  time.Time
+		bestOrder uint64
 	)
 	for _, candidate := range t.members {
 		errs := t.liveErrorsLocked(candidate.tag, now)
 		count := len(errs)
-		var last time.Time
+		var order uint64
 		if count > 0 {
-			last = errs[count-1]
+			order = t.records[candidate.tag].errorOrder
 		}
 		switch {
-		case bestCount == -1 || count < bestCount || (count == bestCount && last.Before(bestLast)):
+		case bestCount == -1 || count < bestCount || (count == bestCount && order < bestOrder):
 			best = best[:0]
 			best = append(best, candidate)
 			bestCount = count
-			bestLast = last
-		case count == bestCount && last.Equal(bestLast):
+			bestOrder = order
+		case count == bestCount && order == bestOrder:
 			best = append(best, candidate)
 		}
 	}

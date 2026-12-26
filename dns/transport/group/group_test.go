@@ -281,6 +281,24 @@ func TestSurvivalRotatesByOldestError(t *testing.T) {
 	require.GreaterOrEqual(t, second.calls.Load(), int32(2))
 }
 
+func TestSurvivalCappedErrorsPreserveFailureOrder(t *testing.T) {
+	group := newTestGroup(t, ModeStable, time.Hour, 0, failing("a"), failing("b"))
+	now := time.Now()
+	for range maxRecords {
+		group.noteError("a", group.gen)
+		group.noteError("b", group.gen)
+	}
+	// Force equal timestamps, as can happen on coarse clocks.
+	for _, record := range group.records {
+		for i := range record.errors {
+			record.errors[i] = now
+		}
+	}
+	for range 100 {
+		require.Equal(t, "a", group.leastDirtyLocked(now).tag)
+	}
+}
+
 func TestSurvivalSuccessRestoresService(t *testing.T) {
 	recovered := atomic.Bool{}
 	first := newFakeMember("a", func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
