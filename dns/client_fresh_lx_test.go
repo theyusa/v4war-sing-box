@@ -4,7 +4,10 @@ package dns
 
 import (
 	"context"
+	"net/netip"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/lxtrace"
@@ -124,4 +127,32 @@ func TestClearCacheAcrossExchange(t *testing.T) {
 	require.Equal(t, 4, transport.exchanges, "discard pre-reset writes")
 	lookup("pending.example")
 	require.Equal(t, 4, transport.exchanges, "cache post-reset answers")
+}
+
+func TestOptimisticRefreshAcrossReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := NewClient(ClientOptions{Context: t.Context(), OptimisticTimeout: time.Hour, Logger: log.NewNOPFactory().Logger()})
+		transport := &resetDuringAnswer{fakeDNSTransport: fakeDNSTransport{tag: "direct", address: netip.MustParseAddr("192.0.2.3")}}
+		msg := new(mDNS.Msg).SetQuestion("refresh.example.", mDNS.TypeA)
+		opts := adapter.DNSQueryOptions{}
+		key := client.newCacheKey(transport, msg.Question[0], msg, opts)
+		_, err := client.Exchange(t.Context(), transport, msg, opts, nil)
+		require.NoError(t, err)
+		time.Sleep(301 * time.Second)
+		entered, release := make(chan struct{}), make(chan struct{})
+		transport.beforeReply = func() { close(entered); <-release }
+		cached, err := client.Exchange(t.Context(), transport, msg, opts, nil)
+		require.NoError(t, err)
+		require.Len(t, cached.Answer, 1)
+		<-entered
+		client.ClearCache()
+		close(release)
+		synctest.Wait()
+		stale, _, _ := client.loadResponse(key)
+		require.Nil(t, stale, "the old refresh must not even repopulate its retired key")
+		transport.beforeReply = nil
+		_, err = client.Exchange(t.Context(), transport, msg, opts, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, transport.queryCount.Load())
+	})
 }

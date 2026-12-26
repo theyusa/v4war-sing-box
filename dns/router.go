@@ -37,22 +37,24 @@ var (
 )
 
 type Router struct {
-	ctx                   context.Context
-	logger                logger.ContextLogger
-	transport             adapter.DNSTransportManager
-	outbound              adapter.OutboundManager
-	powerManager          *powerreport.Manager
-	client                adapter.DNSClient
-	rawRules              []option.DNSRule
-	rules                 []adapter.DNSRule
-	defaultDomainStrategy C.DomainStrategy
-	dnsReverseMapping     *freelru.Cache[netip.Addr, string]
-	platformInterface     adapter.PlatformInterface
-	legacyDNSMode         bool
-	rulesAccess           sync.RWMutex
-	started               bool
-	closing               bool
-	ruleHits              []atomic.Uint64 // lx: SPEC 167 — one match counter per dns.rules entry
+	ctx                      context.Context
+	logger                   logger.ContextLogger
+	transport                adapter.DNSTransportManager
+	outbound                 adapter.OutboundManager
+	powerManager             *powerreport.Manager
+	client                   adapter.DNSClient
+	rawRules                 []option.DNSRule
+	rules                    []adapter.DNSRule
+	defaultDomainStrategy    C.DomainStrategy
+	reverseMappingGeneration atomic.Uint64
+	reverseMappingAccess     sync.RWMutex
+	dnsReverseMapping        *freelru.Cache[netip.Addr, string]
+	platformInterface        adapter.PlatformInterface
+	legacyDNSMode            bool
+	rulesAccess              sync.RWMutex
+	started                  bool
+	closing                  bool
+	ruleHits                 []atomic.Uint64 // lx: SPEC 167 â€” one match counter per dns.rules entry
 }
 
 func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOptions) (*Router, error) {
@@ -1141,11 +1143,17 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
 	}, nil, nil
 }
 
-func (r *Router) recordReverseMapping(message *mDNS.Msg, response *mDNS.Msg, transport adapter.DNSTransport) {
+func (r *Router) recordReverseMapping(generation uint64, message *mDNS.Msg, response *mDNS.Msg, transport adapter.DNSTransport) {
 	if r.dnsReverseMapping == nil || len(message.Question) == 0 || response == nil || response.Rcode != mDNS.RcodeSuccess {
 		return
 	}
 	if transport != nil && transport.Type() == C.DNSTypeFakeIP {
+		return
+	}
+	// Pair the generation check and the write so a reset cannot split them.
+	r.reverseMappingAccess.RLock()
+	defer r.reverseMappingAccess.RUnlock()
+	if generation != r.reverseMappingGeneration.Load() {
 		return
 	}
 	domain := FqdnToDomain(message.Question[0].Name)
@@ -1226,6 +1234,7 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon
 }
 
 func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapter.DNSQueryOptions) (*mDNS.Msg, error) {
+	generation := r.reverseMappingGeneration.Load()
 	exchangeCtx, earlyResponse, err := r.prepareExchange(ctx, message)
 	if exchangeCtx == nil {
 		return earlyResponse, err
@@ -1265,12 +1274,13 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 		return nil, err
 	}
 	if !options.DisableReverseMapping {
-		r.recordReverseMapping(message, response, transport)
+		r.recordReverseMapping(generation, message, response, transport)
 	}
 	return response, nil
 }
 
 func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options adapter.DNSQueryOptions, callback func(response *mDNS.Msg, err error)) {
+	generation := r.reverseMappingGeneration.Load()
 	exchangeCtx, earlyResponse, err := r.prepareExchange(ctx, message)
 	if exchangeCtx == nil {
 		callback(earlyResponse, err)
@@ -1295,30 +1305,30 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
 	if options.Transport != nil {
 		transport := options.Transport
 		r.client.ExchangeAsync(ctx, transport, message, r.finalizeExchangeOptions(options), nil, func(response *mDNS.Msg, exchangeErr error) {
-			r.finishExchangeAsync(message, options, transport, response, exchangeErr, callback)
+			r.finishExchangeAsync(generation, message, options, transport, response, exchangeErr, callback)
 		})
 	} else if !exchangeCtx.legacyDNSMode {
 		r.exchangeWithRulesAsync(ctx, exchangeCtx.rules, message, options, true, func(result exchangeWithRulesResult) {
 			if result.err != nil && result.rejectAction == nil {
 				r.logger.ErrorContext(ctx, E.Cause(result.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
 			}
-			r.finishExchangeAsync(message, options, result.transport, result.response, result.err, callback)
+			r.finishExchangeAsync(generation, message, options, result.transport, result.response, result.err, callback)
 		})
 	} else {
 		go func() {
 			response, transport, exchangeErr := r.exchangeLegacy(ctx, exchangeCtx, message, options)
-			r.finishExchangeAsync(message, options, transport, response, exchangeErr, callback)
+			r.finishExchangeAsync(generation, message, options, transport, response, exchangeErr, callback)
 		}()
 	}
 }
 
-func (r *Router) finishExchangeAsync(message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
+func (r *Router) finishExchangeAsync(generation uint64, message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
 	if err != nil {
 		callback(nil, err)
 		return
 	}
 	if !options.DisableReverseMapping {
-		r.recordReverseMapping(message, response, transport)
+		r.recordReverseMapping(generation, message, response, transport)
 	}
 	callback(response, nil)
 }
@@ -1468,7 +1478,10 @@ func (r *Router) ClearCache() {
 	}
 	service.FromContext[adapter.NetworkManager](r.ctx).FlushSystemDNSCache()
 	if r.dnsReverseMapping != nil {
+		r.reverseMappingAccess.Lock()
+		r.reverseMappingGeneration.Add(1)
 		r.dnsReverseMapping.Purge()
+		r.reverseMappingAccess.Unlock()
 	}
 }
 
