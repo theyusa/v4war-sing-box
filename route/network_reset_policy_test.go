@@ -6,9 +6,12 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
+	tun "github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/service"
+	"github.com/sagernet/sing/service/pause"
 	"github.com/stretchr/testify/require"
+	"testing/synctest"
 )
 
 type networkResetPolicyTestPlatform struct {
@@ -99,4 +102,102 @@ func TestDefaultInterfaceUpdateHonorsConnectionResetPolicy(t *testing.T) {
 	require.Equal(t, 3, endpoint.updates)
 	require.Equal(t, 4, router.resets)
 	require.Equal(t, 1, dns.clears)
+}
+
+type resetPolicyDefaultMonitor struct {
+	tun.DefaultInterfaceMonitor
+	iface *control.Interface
+}
+
+func (m *resetPolicyDefaultMonitor) DefaultInterface() *control.Interface { return m.iface }
+
+func TestNetworkLossCancelsStaleUpdateAndRecoversWithPolicyDisabled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := pause.WithDefaultManager(t.Context())
+		dns := new(networkResetPolicyTestDNS)
+		ctx = service.ContextWith[adapter.DNSRouter](ctx, dns)
+		router := new(networkResetPolicyTestRouter)
+		connections := new(countingConnectionManager)
+		iface := &control.Interface{Name: "wlan0", Index: 12}
+		monitor := &resetPolicyDefaultMonitor{iface: iface}
+		nm := &NetworkManager{
+			ctx: ctx, startedCtx: ctx, logger: log.NewNOPFactory().Logger(), router: router,
+			platformInterface: new(networkResetPolicyTestPlatform), connectionManager: connections,
+			endpoint: &networkResetPolicyTestEndpoints{}, inbound: &networkResetPolicyTestInbounds{}, outbound: &networkResetPolicyTestOutbounds{},
+			interfaceMonitor: monitor, pauseManager: service.FromContext[pause.Manager](ctx),
+		}
+		nm.resetRunAccess.Lock()
+		nm.notifyInterfaceUpdate(iface, 0)
+		monitor.iface = nil
+		nm.notifyInterfaceUpdate(nil, 0)
+		require.True(t, nm.pauseManager.IsNetworkPaused())
+		nm.resetRunAccess.Unlock()
+		synctest.Wait()
+		require.Zero(t, router.resets, "an obsolete online update must not reset pools while offline")
+		require.True(t, nm.networkResetPending)
+		monitor.iface = iface
+		nm.notifyInterfaceUpdate(iface, 0)
+		synctest.Wait()
+		require.False(t, nm.pauseManager.IsNetworkPaused())
+		require.Equal(t, 1, router.resets)
+		require.Equal(t, 1, dns.clears)
+		require.Zero(t, connections.closeAllCalls)
+		require.False(t, nm.networkResetPending)
+	})
+}
+
+type blockingResetPolicyPlatform struct {
+	networkResetPolicyTestPlatform
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingResetPolicyPlatform) ResetConnectionsOnNetworkChange() bool {
+	p.entered <- struct{}{}
+	<-p.release
+	return p.fullReset
+}
+
+func TestNetworkLossDuringResetPolicyLookup(t *testing.T) {
+	for _, fullReset := range []bool{false, true} {
+		name := "preserve"
+		if fullReset {
+			name = "full"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := pause.WithDefaultManager(t.Context())
+				dns := new(networkResetPolicyTestDNS)
+				ctx = service.ContextWith[adapter.DNSRouter](ctx, dns)
+				router := new(networkResetPolicyTestRouter)
+				connections := new(countingConnectionManager)
+				iface := &control.Interface{Name: "wlan0", Index: 12}
+				monitor := &resetPolicyDefaultMonitor{iface: iface}
+				platform := &blockingResetPolicyPlatform{networkResetPolicyTestPlatform: networkResetPolicyTestPlatform{fullReset: fullReset}, entered: make(chan struct{}), release: make(chan struct{})}
+				nm := &NetworkManager{ctx: ctx, startedCtx: ctx, logger: log.NewNOPFactory().Logger(), router: router, platformInterface: platform, connectionManager: connections, endpoint: &networkResetPolicyTestEndpoints{}, inbound: &networkResetPolicyTestInbounds{}, outbound: &networkResetPolicyTestOutbounds{}, interfaceMonitor: monitor, pauseManager: service.FromContext[pause.Manager](ctx)}
+				nm.notifyInterfaceUpdate(iface, 0)
+				<-platform.entered
+				monitor.iface = nil
+				nm.notifyInterfaceUpdate(nil, 0)
+				close(platform.release)
+				synctest.Wait()
+				require.Zero(t, router.resets)
+				require.Zero(t, connections.closeAllCalls)
+				require.Zero(t, dns.clears)
+				require.True(t, nm.networkResetPending)
+				monitor.iface = iface
+				nm.notifyInterfaceUpdate(iface, 0)
+				<-platform.entered
+				synctest.Wait()
+				require.Equal(t, 1, router.resets)
+				if fullReset {
+					require.Equal(t, 1, connections.closeAllCalls)
+				} else {
+					require.Zero(t, connections.closeAllCalls)
+					require.Equal(t, 1, dns.clears)
+				}
+				require.False(t, nm.networkResetPending)
+			})
+		})
+	}
 }

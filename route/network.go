@@ -609,15 +609,17 @@ func (r *NetworkManager) dispatchInterfaceUpdateLocked() {
 	} else {
 		defaultInterface = r.interfaceMonitor.DefaultInterface()
 	}
+	// Invalidate queued interface updates even when the network disappears.
+	if r.interfaceUpdateCancel != nil {
+		r.interfaceUpdateCancel()
+		r.interfaceUpdateCancel = nil
+	}
 	if defaultInterface == nil {
 		r.pauseManager.NetworkPause()
 		r.logger.Error("missing default interface")
 		return
 	}
 	r.pauseManager.NetworkWake()
-	if r.interfaceUpdateCancel != nil {
-		r.interfaceUpdateCancel()
-	}
 	updateContext, updateCancel := context.WithCancel(r.startedCtx)
 	r.interfaceUpdateCancel = updateCancel
 	go r.updateInterface(updateContext, defaultInterface)
@@ -662,16 +664,24 @@ func (r *NetworkManager) updateInterface(ctx context.Context, defaultInterface *
 	}
 	r.updateNetworkEnvironment()
 	r.interfaceUpdateAccess.Lock()
+	pending := ctx.Err() == nil && r.networkResetPending
+	r.interfaceUpdateAccess.Unlock()
+	if !pending {
+		return
+	}
+	// Platform policy lookup may block. Revalidate the update before consuming
+	// pending recovery, without holding the callback lock across platform calls.
+	policy, hasPolicy := r.platformInterface.(interface{ ResetConnectionsOnNetworkChange() bool })
+	preserveConnections := hasPolicy && !policy.ResetConnectionsOnNetworkChange()
+	r.interfaceUpdateAccess.Lock()
 	resetNetwork := ctx.Err() == nil && r.networkResetPending
 	if resetNetwork {
 		r.networkResetPending = false
 	}
 	r.interfaceUpdateAccess.Unlock()
 	if resetNetwork {
-		// The platform can preserve active sessions while refreshing resolver and HTTP state.
 		// Explicit ResetNetwork callers still always take the full reset path.
-		policy, hasPolicy := r.platformInterface.(interface{ ResetConnectionsOnNetworkChange() bool })
-		if hasPolicy && !policy.ResetConnectionsOnNetworkChange() {
+		if preserveConnections {
 			if r.router != nil {
 				lxsniffguard.FromContext(r.ctx).NetworkChanged()
 				r.router.ResetNetwork()
