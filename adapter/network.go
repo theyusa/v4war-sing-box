@@ -88,12 +88,23 @@ func NormalizeWIFIBSSID(bssid string) string {
 	return bssid
 }
 
+// Physical address/route evidence supplied by the platform. Unknown is the zero value.
+type PhysicalIPState uint8
+
+const (
+	PhysicalIPUnknown PhysicalIPState = iota
+	PhysicalIPUnavailable
+	PhysicalIPConfigured
+)
+
 type NetworkInterface struct {
 	control.Interface
 	Type             C.InterfaceType
 	DNSServers       []string
 	DNSSearchDomains []string
 	Gateways         []netip.Addr
+	PhysicalIPv4     PhysicalIPState
+	PhysicalIPv6     PhysicalIPState
 	Expensive        bool
 	Constrained      bool
 }

@@ -7,7 +7,9 @@ import (
 	"hash/fnv"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,52 +40,55 @@ var _ adapter.DNSClient = (*Client)(nil)
 
 type Client struct {
 	// Serializes invalidation with writes, including enqueueing persistent records.
-	cacheAccess       sync.RWMutex
-	cacheGeneration   uint64
-	ctx               context.Context
-	timeout           time.Duration
-	disableCache      bool
-	disableExpire     bool
-	optimisticTimeout time.Duration
-	cacheCapacity     uint32
-	clientSubnet      netip.Prefix
-	rdrc              adapter.RDRCStore
-	initRDRCFunc      func() adapter.RDRCStore
-	dnsCache          adapter.DNSCacheStore
-	initDNSCacheFunc  func() adapter.DNSCacheStore
-	networkManager    adapter.NetworkManager
-	logger            logger.ContextLogger
-	cache             *freelru.Cache[dnsCacheKey, *dns.Msg]
-	cacheLock         compatible.Map[dnsExchangeKey, chan struct{}]
-	backgroundRefresh compatible.Map[dnsCacheKey, struct{}]
+	cacheAccess           sync.RWMutex
+	cacheGeneration       uint64
+	ctx                   context.Context
+	timeout               time.Duration
+	disableCache          bool
+	disableExpire         bool
+	optimisticTimeout     time.Duration
+	cacheCapacity         uint32
+	clientSubnet          netip.Prefix
+	rdrc                  adapter.RDRCStore
+	initRDRCFunc          func() adapter.RDRCStore
+	dnsCache              adapter.DNSCacheStore
+	initDNSCacheFunc      func() adapter.DNSCacheStore
+	networkManager        adapter.NetworkManager
+	adaptiveDirectServers []string
+	logger                logger.ContextLogger
+	cache                 *freelru.Cache[dnsCacheKey, *dns.Msg]
+	cacheLock             compatible.Map[dnsExchangeKey, chan struct{}]
+	backgroundRefresh     compatible.Map[dnsCacheKey, struct{}]
 }
 
 type ClientOptions struct {
-	Context           context.Context
-	Timeout           time.Duration
-	DisableCache      bool
-	DisableExpire     bool
-	OptimisticTimeout time.Duration
-	CacheCapacity     uint32
-	ClientSubnet      netip.Prefix
-	RDRC              func() adapter.RDRCStore
-	DNSCache          func() adapter.DNSCacheStore
-	Logger            logger.ContextLogger
+	Context               context.Context
+	AdaptiveDirectServers []string
+	Timeout               time.Duration
+	DisableCache          bool
+	DisableExpire         bool
+	OptimisticTimeout     time.Duration
+	CacheCapacity         uint32
+	ClientSubnet          netip.Prefix
+	RDRC                  func() adapter.RDRCStore
+	DNSCache              func() adapter.DNSCacheStore
+	Logger                logger.ContextLogger
 }
 
 func NewClient(options ClientOptions) *Client {
 	cacheCapacity := max(options.CacheCapacity, 1024)
 	client := &Client{
-		ctx:               options.Context,
-		timeout:           options.Timeout,
-		disableCache:      options.DisableCache,
-		disableExpire:     options.DisableExpire,
-		optimisticTimeout: options.OptimisticTimeout,
-		cacheCapacity:     cacheCapacity,
-		clientSubnet:      options.ClientSubnet,
-		initRDRCFunc:      options.RDRC,
-		initDNSCacheFunc:  options.DNSCache,
-		logger:            options.Logger,
+		ctx:                   options.Context,
+		adaptiveDirectServers: slices.Clone(options.AdaptiveDirectServers),
+		timeout:               options.Timeout,
+		disableCache:          options.DisableCache,
+		disableExpire:         options.DisableExpire,
+		optimisticTimeout:     options.OptimisticTimeout,
+		cacheCapacity:         cacheCapacity,
+		clientSubnet:          options.ClientSubnet,
+		initRDRCFunc:          options.RDRC,
+		initDNSCacheFunc:      options.DNSCache,
+		logger:                options.Logger,
 	}
 	if client.timeout == 0 {
 		client.timeout = C.DNSTimeout
@@ -266,6 +271,26 @@ func (o *exchangeOperation) release() {
 	}
 }
 
+// Only generated direct DNS transports opt in. An absent or unconfirmed
+// physical family must not constrain DNS on an IPv6-only or transitioning network.
+func (c *Client) suppressDirectAAAA(transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions) bool {
+	if c.networkManager == nil || len(message.Question) != 1 || message.Question[0].Qtype != dns.TypeAAAA ||
+		options.Strategy != C.DomainStrategyAsIS || options.LookupStrategy != C.DomainStrategyAsIS ||
+		transport.Type() == C.DNSTypeFakeIP || !slices.Contains(c.adaptiveDirectServers, transport.Tag()) {
+		return false
+	}
+	if message.CheckingDisabled || (message.IsEdns0() != nil && message.IsEdns0().Do()) {
+		return false
+	}
+	domain := strings.ToLower(strings.TrimSuffix(message.Question[0].Name, "."))
+	if !strings.Contains(domain, ".") || strings.HasSuffix(domain, ".local") || strings.HasSuffix(domain, ".home.arpa") {
+		return false
+	}
+	physical := c.networkManager.DefaultNetworkInterface()
+	return physical != nil && physical.PhysicalIPv4 == adapter.PhysicalIPConfigured &&
+		physical.PhysicalIPv6 == adapter.PhysicalIPUnavailable
+}
+
 func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(response *dns.Msg) bool, allowWait bool) (*exchangeOperation, *dns.Msg, exchangeStatus, error) {
 	err := ctx.Err()
 	if err != nil {
@@ -278,6 +303,9 @@ func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTranspo
 		return nil, FixedResponseStatus(message, dns.RcodeFormatError), exchangeDone, nil
 	}
 	question := message.Question[0]
+	if responseChecker == nil && c.suppressDirectAAAA(transport, message, options) {
+		return nil, FixedResponseStatus(message, dns.RcodeSuccess), exchangeDone, nil
+	}
 	if question.Qtype == dns.TypeA && options.Strategy == C.DomainStrategyIPv6Only || question.Qtype == dns.TypeAAAA && options.Strategy == C.DomainStrategyIPv4Only {
 		if c.logger != nil {
 			c.logger.DebugContext(ctx, "strategy rejected")

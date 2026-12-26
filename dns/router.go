@@ -86,13 +86,14 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOp
 		}
 	}
 	router.client = NewClient(ClientOptions{
-		Context:           ctx,
-		Timeout:           time.Duration(options.DNSClientOptions.Timeout),
-		DisableCache:      options.DNSClientOptions.DisableCache,
-		DisableExpire:     options.DNSClientOptions.DisableExpire,
-		OptimisticTimeout: optimisticTimeout,
-		CacheCapacity:     options.DNSClientOptions.CacheCapacity,
-		ClientSubnet:      options.DNSClientOptions.ClientSubnet.Build(netip.Prefix{}),
+		Context:               ctx,
+		AdaptiveDirectServers: options.AdaptiveDirectServers,
+		Timeout:               time.Duration(options.DNSClientOptions.Timeout),
+		DisableCache:          options.DNSClientOptions.DisableCache,
+		DisableExpire:         options.DNSClientOptions.DisableExpire,
+		OptimisticTimeout:     optimisticTimeout,
+		CacheCapacity:         options.DNSClientOptions.CacheCapacity,
+		ClientSubnet:          options.DNSClientOptions.ClientSubnet.Build(netip.Prefix{}),
 		RDRC: func() adapter.RDRCStore {
 			cacheFile := service.FromContext[adapter.CacheFile](ctx)
 			if cacheFile == nil {
