@@ -185,21 +185,27 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 }
 
 func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
-	if h.isMyLoopbackAddress(destination.Addr) {
-		return nil, E.New("loopback connection to TUN range")
+	conn, address, err := h.listenPacketWithDestination(ctx, destination)
+	if err != nil || !address.IsValid() {
+		return conn, err
 	}
-	ctx, metadata := adapter.ExtendContext(ctx)
-	metadata.Outbound = h.Tag()
-	metadata.Destination = destination
-	h.logger.InfoContext(ctx, "outbound packet connection")
-	conn, err := h.dialer.ListenPacket(ctx, destination)
-	if err != nil {
-		return nil, err
-	}
-	return conn, nil
+	return bufio.NewNATPacketConn(bufio.NewPacketConn(conn), M.SocksaddrFrom(address, destination.Port), destination), nil
 }
 
 func (h *Outbound) ListenPacketWithDestination(ctx context.Context, destination M.Socksaddr) (net.PacketConn, netip.Addr, error) {
+	conn, address, err := h.listenPacketWithDestination(ctx, destination)
+	if err != nil {
+		return nil, netip.Addr{}, err
+	}
+	packetConn := iponly.NewPacketConn(h.logger, conn)
+	metadata := adapter.ContextFrom(ctx)
+	if address.IsValid() && (metadata == nil || !metadata.UDPDisableDomainUnmapping) {
+		return bufio.NewNATPacketConn(packetConn, M.SocksaddrFrom(address, destination.Port), destination), netip.Addr{}, nil
+	}
+	return packetConn, address, nil
+}
+
+func (h *Outbound) listenPacketWithDestination(ctx context.Context, destination M.Socksaddr) (net.PacketConn, netip.Addr, error) {
 	if h.isMyLoopbackAddress(destination.Addr) {
 		return nil, netip.Addr{}, E.New("loopback connection to TUN range")
 	}
@@ -207,15 +213,19 @@ func (h *Outbound) ListenPacketWithDestination(ctx context.Context, destination 
 	metadata.Outbound = h.Tag()
 	metadata.Destination = destination
 	h.logger.InfoContext(ctx, "outbound packet connection")
-	conn, destinationAddress, err := h.dialer.ListenPacketWithDestination(ctx, destination)
+	conn, address, err := h.dialer.ListenPacketWithDestination(ctx, destination)
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
-	packetConn := iponly.NewPacketConn(h.logger, conn)
-	if destinationAddress.IsValid() && !metadata.UDPDisableDomainUnmapping {
-		return bufio.NewNATPacketConn(packetConn, M.SocksaddrFrom(destinationAddress, destination.Port), destination), netip.Addr{}, nil
+	return h.checkResolvedPacketDestination(conn, address)
+}
+
+func (h *Outbound) checkResolvedPacketDestination(conn net.PacketConn, address netip.Addr) (net.PacketConn, netip.Addr, error) {
+	if address.IsValid() && h.isMyLoopbackAddress(address) {
+		_ = conn.Close()
+		return nil, netip.Addr{}, E.New("loopback connection to TUN range")
 	}
-	return packetConn, destinationAddress, nil
+	return conn, address, nil
 }
 
 func (h *Outbound) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {
@@ -297,6 +307,10 @@ func (h *Outbound) ListenSerialNetworkPacket(ctx context.Context, destination M.
 	metadata.Destination = destination
 	h.logger.InfoContext(ctx, "outbound packet connection")
 	conn, newDestination, err := h.dialer.ListenSerialNetworkPacket(ctx, destination, destinationAddresses, networkStrategy)
+	if err != nil {
+		return nil, netip.Addr{}, err
+	}
+	conn, newDestination, err = h.checkResolvedPacketDestination(conn, newDestination)
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
