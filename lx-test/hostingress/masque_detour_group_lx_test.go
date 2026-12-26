@@ -66,6 +66,12 @@ func TestMASQUEFollowsDetourGroup(t *testing.T) {
 			established := "tunnel established over h" + version
 			waitJournal := func(line string, count int) {
 				t.Helper()
+				defer func() {
+					if t.Failed() {
+						journal, _ := os.ReadFile(journalPath)
+						t.Log(string(journal))
+					}
+				}()
 				require.Eventually(t, func() bool {
 					journal, _ := os.ReadFile(journalPath)
 					return strings.Count(string(journal), line) >= count

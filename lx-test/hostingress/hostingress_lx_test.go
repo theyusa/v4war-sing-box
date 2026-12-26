@@ -453,15 +453,15 @@ func checksum(content []byte) uint16 {
 // freePort is free for both TCP and UDP.
 func freePort(t *testing.T) int {
 	for range 100 {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		require.NoError(t, err)
-		port := listener.Addr().(*net.TCPAddr).Port
-		conn, err := net.ListenPacket("udp4", listener.Addr().String())
-		listener.Close()
+		port := conn.LocalAddr().(*net.UDPAddr).Port
+		listener, err := net.Listen("tcp4", conn.LocalAddr().String())
+		conn.Close()
 		if err != nil {
 			continue
 		}
-		conn.Close()
+		listener.Close()
 		return port
 	}
 	t.Fatal("no free port")
