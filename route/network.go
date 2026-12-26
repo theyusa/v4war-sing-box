@@ -668,7 +668,20 @@ func (r *NetworkManager) updateInterface(ctx context.Context, defaultInterface *
 	}
 	r.interfaceUpdateAccess.Unlock()
 	if resetNetwork {
-		r.ResetNetwork(ctx)
+		// The platform can preserve active sessions while refreshing resolver and HTTP state.
+		// Explicit ResetNetwork callers still always take the full reset path.
+		policy, hasPolicy := r.platformInterface.(interface{ ResetConnectionsOnNetworkChange() bool })
+		if hasPolicy && !policy.ResetConnectionsOnNetworkChange() {
+			if r.router != nil {
+				lxsniffguard.FromContext(r.ctx).NetworkChanged()
+				r.router.ResetNetwork()
+				if dnsRouter := service.FromContext[adapter.DNSRouter](r.ctx); dnsRouter != nil {
+					dnsRouter.ClearCache()
+				}
+			}
+		} else {
+			r.ResetNetwork(ctx)
+		}
 	}
 }
 
