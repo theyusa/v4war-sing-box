@@ -13,9 +13,19 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badoption"
 	"github.com/sagernet/sing/common/logger"
+	"github.com/sagernet/sing/service"
+	"github.com/sagernet/sing/service/filemanager"
 
 	"github.com/stretchr/testify/require"
 )
+
+type removeFailManager struct {
+	filemanager.Manager
+}
+
+func (m removeFailManager) Remove(path string) error {
+	return &os.PathError{Op: "remove", Path: path, Err: os.ErrPermission}
+}
 
 func pendingWritesOf(c *CacheFile) (count int, size int) {
 	c.pendingAccess.RLock()
@@ -29,7 +39,9 @@ func pendingWritesOf(c *CacheFile) (count int, size int) {
 func TestLostDatabaseDropsPendingWrites(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.db")
 	log := newRecordingLogger()
-	c := New(context.Background(), log, option.CacheFileOptions{
+	ctx := filemanager.WithDefault(context.Background(), "", "", os.Getuid(), os.Getgid())
+	ctx = service.ContextWith[filemanager.Manager](ctx, removeFailManager{service.FromContext[filemanager.Manager](ctx)})
+	c := New(ctx, log, option.CacheFileOptions{
 		Path:          path,
 		StoreDNS:      true,
 		FlushInterval: badoption.Duration(5 * time.Millisecond),
@@ -38,9 +50,7 @@ func TestLostDatabaseDropsPendingWrites(t *testing.T) {
 	require.NoError(t, c.Start(adapter.StartStateInitialize, scope))
 	defer scope.Close()
 
-	// A directory with a file in it cannot be removed, whoever runs the test.
-	require.NoError(t, os.Remove(path))
-	require.NoError(t, os.MkdirAll(filepath.Join(path, "occupied"), 0o755))
+	// Inject a reset removal failure without unlinking an open database on Windows.
 	require.Error(t, c.update(func(*bbolt.Tx) error { panic("corrupted page") }))
 	require.Nil(t, c.database())
 
