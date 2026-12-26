@@ -47,16 +47,18 @@ func publicFallbackAddress(address netip.Addr) bool {
 	return true
 }
 
-func (h *Outbound) retryIPv4(ctx context.Context, network string, destination M.Socksaddr, addresses []netip.Addr, conn net.Conn, originalErr error) (net.Conn, error) {
-	if conn != nil || !h.canRetryIPv4(ctx, network, destination, addresses, originalErr) {
+func (h *Outbound) fallbackNetworkGeneration() uint64 {
+	if source, ok := h.network.(interface{ NetworkGeneration() uint64 }); ok {
+		return source.NetworkGeneration()
+	}
+	return 0
+}
+
+func (h *Outbound) retryIPv4(ctx context.Context, generation uint64, network string, destination M.Socksaddr, addresses []netip.Addr, conn net.Conn, originalErr error) (net.Conn, error) {
+	if conn != nil || h.fallbackNetworkGeneration() != generation || !h.canRetryIPv4(ctx, network, destination, addresses, originalErr) {
 		return conn, originalErr
 	}
 	metadata := adapter.ContextFrom(ctx)
-	generationSource, hasGeneration := h.network.(interface{ NetworkGeneration() uint64 })
-	var generation uint64
-	if hasGeneration {
-		generation = generationSource.NetworkGeneration()
-	}
 	originalNetwork := h.network.DefaultNetworkInterface()
 	dnsRouter := service.FromContext[adapter.DNSRouter](h.ctx)
 	if dnsRouter == nil {
@@ -75,7 +77,7 @@ func (h *Outbound) retryIPv4(ctx context.Context, network string, destination M.
 	if err != nil {
 		return nil, originalErr
 	}
-	if ctx.Err() != nil || (hasGeneration && generationSource.NetworkGeneration() != generation) || !h.physicalIPv4FallbackAvailable() || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) {
+	if ctx.Err() != nil || h.fallbackNetworkGeneration() != generation || !h.physicalIPv4FallbackAvailable() || !reflect.DeepEqual(originalNetwork, h.network.DefaultNetworkInterface()) {
 		return nil, originalErr
 	}
 	for _, address := range v4 {

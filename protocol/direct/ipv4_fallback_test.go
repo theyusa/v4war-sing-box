@@ -53,11 +53,15 @@ func (d *fallbackTestDNS) Lookup(ctx context.Context, domain string, opts adapte
 type fallbackTestDialer struct {
 	parallelResolveDialer
 	targets []M.Socksaddr
+	onDial  func()
 	err     error
 }
 
 func (d *fallbackTestDialer) DialContext(_ context.Context, _ string, address M.Socksaddr) (net.Conn, error) {
 	d.targets = append(d.targets, address)
+	if d.onDial != nil {
+		d.onDial()
+	}
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -134,7 +138,7 @@ func TestControlledIPv4Fallback(t *testing.T) {
 				tc.mutate(h, metadata, n, d, dial)
 			}
 			ctx := adapter.WithContext(t.Context(), metadata)
-			conn, err := h.retryIPv4(ctx, tc.network, target, nil, nil, tc.original)
+			conn, err := h.retryIPv4(ctx, h.fallbackNetworkGeneration(), tc.network, target, nil, nil, tc.original)
 			if tc.success {
 				require.NoError(t, err)
 				require.NotNil(t, conn)
@@ -153,6 +157,9 @@ func TestControlledIPv4Fallback(t *testing.T) {
 
 func (d *fallbackTestDialer) DialParallelNetwork(_ context.Context, _ string, address M.Socksaddr, _ []netip.Addr, _ *C.NetworkStrategy, _ time.Duration) (net.Conn, error) {
 	d.targets = append(d.targets, address)
+	if d.onDial != nil {
+		d.onDial()
+	}
 	return nil, syscall.ENETUNREACH
 }
 
@@ -178,4 +185,21 @@ func TestFallbackThroughDirectParallelDial(t *testing.T) {
 	require.ErrorIs(t, err, syscall.ENETUNREACH)
 	require.Nil(t, conn)
 	require.Len(t, dns.calls, 2)
+}
+
+func TestFallbackRejectsNetworkChangeDuringOriginalDial(t *testing.T) {
+	v6 := netip.MustParseAddr("2606:4700::1111")
+	n := &fallbackTestNetwork{current: &adapter.NetworkInterface{PhysicalIPv4: adapter.PhysicalIPConfigured, PhysicalIPv6: adapter.PhysicalIPUnavailable}}
+	dns := &fallbackTestDNS{v6: []netip.Addr{v6}, v4: []netip.Addr{netip.MustParseAddr("1.1.1.1")}}
+	d := &fallbackTestDialer{onDial: func() { n.generation += 2 }}
+	h := &Outbound{Adapter: outbound.NewAdapter(C.TypeDirect, "direct", []string{N.NetworkTCP}, nil), ctx: service.ContextWith[adapter.DNSRouter](t.Context(), dns), logger: log.NewNOPFactory().Logger(), network: n, dialer: d, adaptiveIPv4FallbackServers: []string{"direct-dns"}}
+	ctx := adapter.WithContext(t.Context(), &adapter.InboundContext{InboundType: C.TypeTun, RouteOutbound: "direct", Protocol: C.ProtocolTLS, Domain: "example.org", SniffedDomain: "example.org"})
+	conn, err := h.DialParallelNetwork(ctx, N.NetworkTCP, M.SocksaddrFrom(v6, 443), nil, nil, 0)
+	if conn != nil {
+		conn.Close()
+	}
+	require.ErrorIs(t, err, syscall.ENETUNREACH)
+	require.Nil(t, conn)
+	require.Empty(t, dns.calls)
+	require.Len(t, d.targets, 1)
 }

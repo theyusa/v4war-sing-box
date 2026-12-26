@@ -180,8 +180,9 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	}
+	generation := h.fallbackNetworkGeneration()
 	conn, err := h.dialer.DialContext(ctx, network, destination)
-	return h.retryIPv4(ctx, network, destination, nil, conn, err)
+	return h.retryIPv4(ctx, generation, network, destination, nil, conn, err)
 }
 
 func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -273,8 +274,9 @@ func (h *Outbound) DialParallel(ctx context.Context, network string, destination
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	}
+	generation := h.fallbackNetworkGeneration()
 	conn, err := h.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, nil, 0)
-	return h.retryIPv4(ctx, network, destination, destinationAddresses, conn, err)
+	return h.retryIPv4(ctx, generation, network, destination, destinationAddresses, conn, err)
 }
 
 func (h *Outbound) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr, networkStrategy *C.NetworkStrategy, fallbackDelay time.Duration) (net.Conn, error) {
@@ -291,11 +293,12 @@ func (h *Outbound) DialParallelNetwork(ctx context.Context, network string, dest
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	}
+	generation := h.fallbackNetworkGeneration()
 	conn, err := h.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, networkStrategy, fallbackDelay)
 	if networkStrategy != nil {
 		return conn, err
 	}
-	return h.retryIPv4(ctx, network, destination, destinationAddresses, conn, err)
+	return h.retryIPv4(ctx, generation, network, destination, destinationAddresses, conn, err)
 }
 
 func (h *Outbound) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, destinationAddresses []netip.Addr, networkStrategy *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
