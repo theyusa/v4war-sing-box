@@ -62,7 +62,7 @@ func (d *versionDialer) DialContext(ctx context.Context, network string, destina
 // else HTTP/1.1) and over HTTP/3 on the same port.
 func startVersionServer(t *testing.T, http2 bool) M.Socksaddr {
 	t.Helper()
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodConnect {
 			writer.WriteHeader(http.StatusOK)
 			writer.(http.Flusher).Flush()
@@ -76,7 +76,24 @@ func startVersionServer(t *testing.T, http2 bool) M.Socksaddr {
 		defer conn.Close()
 		_, _ = conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + request.Header.Get("Upgrade") + "\r\n\r\n"))
 		_, _ = conn.Read(make([]byte, 1))
-	}))
+	})
+	// Reserve UDP first: TCP ephemeral ports may be excluded for UDP on Windows.
+	var listener net.Listener
+	var packetConn net.PacketConn
+	for range 100 {
+		var err error
+		packetConn, err = net.ListenPacket("udp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		listener, err = net.Listen("tcp4", packetConn.LocalAddr().String())
+		if err == nil {
+			break
+		}
+		packetConn.Close()
+		packetConn = nil
+	}
+	require.NotNil(t, listener, "no shared TCP/UDP port")
+	t.Cleanup(func() { packetConn.Close() })
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 	server.EnableHTTP2 = http2
 	server.StartTLS()
 	t.Cleanup(func() {
@@ -84,8 +101,6 @@ func startVersionServer(t *testing.T, http2 bool) M.Socksaddr {
 		server.Close()
 	})
 	address := M.ParseSocksaddr(server.Listener.Addr().String())
-	packetConn, err := net.ListenPacket("udp", address.String())
-	require.NoError(t, err)
 	http3Server := &http3.Server{
 		TLSConfig:       http3.ConfigureTLSConfig(&stdtls.Config{Certificates: server.TLS.Certificates}),
 		Handler:         server.Config.Handler,
