@@ -53,7 +53,7 @@ func TestMASQUEFollowsDetourGroup(t *testing.T) {
 			journalPath := filepath.Join(t.TempDir(), "box.log")
 			ctx := include.Context(context.Background())
 			options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
-"log":{"level":"debug","output":"`+journalPath+`"},
+"log":{"level":"debug","output":"`+filepath.ToSlash(journalPath)+`"},
 "endpoints":[`+pair+`],
 "outbounds":[{"type":"direct","tag":"direct"},{"type":"direct","tag":"first"},{"type":"direct","tag":"second"},
 {"type":"selector","tag":"pick","outbounds":["first","second"],"default":"first"}],

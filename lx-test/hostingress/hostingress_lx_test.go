@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -109,7 +110,7 @@ func TestHostIngressTunnelTypes(t *testing.T) {
 // the tag in the context it passes to adapter.JudgeHostFlow (E3).
 func TestHostIngressContextTag(t *testing.T) {
 	for _, testCase := range []struct{ options, field string }{
-		{`{"type":"tailscale","tag":"tunnel","state_directory":"` + t.TempDir() + `"}`, "ctx"},
+		{`{"type":"tailscale","tag":"tunnel","state_directory":"` + filepath.ToSlash(t.TempDir()) + `"}`, "ctx"},
 		{`{"type":"openconnect","tag":"tunnel","server":"https://127.0.0.1:1"}`, "loopContext"},
 	} {
 		ctx := include.Context(context.Background())
@@ -346,7 +347,7 @@ func newStandWithPort(t *testing.T, endpoints string, rules string, port *hostPo
 	controller := fmt.Sprint("127.0.0.1:", freePort(t))
 	ctx := include.Context(context.Background())
 	options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
-"log":{"level":"debug","output":"`+t.TempDir()+`/box.log"},
+"log":{"level":"debug","output":"`+filepath.ToSlash(t.TempDir())+`/box.log"},
 "experimental":{"clash_api":{"external_controller":"`+controller+`"}},
 "endpoints":[`+endpoints+`],
 "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"vpn","server":"127.0.0.1","server_port":9}],

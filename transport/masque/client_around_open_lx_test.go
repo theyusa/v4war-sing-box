@@ -63,6 +63,8 @@ func TestAroundOpenReopen(t *testing.T) {
 			deadline, _ := ctx.Deadline()
 			select {
 			case deadlines <- deadline:
+				// Allow the clock to advance even on coarse-resolution hosts.
+				time.Sleep(20 * time.Millisecond)
 				return nil, ErrReopenLx
 			case <-ctx.Done():
 				return nil, ctx.Err()

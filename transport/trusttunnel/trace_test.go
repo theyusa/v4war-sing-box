@@ -75,6 +75,8 @@ func testTrace(t *testing.T, protocol string) {
 		t.Fatalf("first dial CONNECT: %+v, want 200", events[1])
 	}
 
+	// Ensure measurable session age even on coarse-resolution clocks.
+	time.Sleep(20 * time.Millisecond)
 	conn, err = client.DialContext(ctx, echo)
 	if err != nil {
 		t.Fatal(err)

@@ -46,7 +46,7 @@ func TestMASQUEIdleSleep(t *testing.T) {
 	journalPath := filepath.Join(t.TempDir(), "box.log")
 	ctx := include.Context(context.Background())
 	options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
-"log":{"level":"info","output":"`+journalPath+`"},
+"log":{"level":"info","output":"`+filepath.ToSlash(journalPath)+`"},
 "lx":{"masque":{"idle_timeout":"1s"}},
 "endpoints":[`+masquePair(t)+`],
 "outbounds":[{"type":"direct","tag":"direct"}],
