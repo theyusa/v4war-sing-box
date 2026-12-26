@@ -323,7 +323,17 @@ func (r *NetworkManager) UpdateInterfaces() error {
 		newInterfaces := common.Filter(interfaces, func(it adapter.NetworkInterface) bool {
 			return it.Flags&net.FlagUp != 0
 		})
+		previousDefault := r.DefaultNetworkInterface()
 		r.networkInterfaces.Store(newInterfaces)
+		currentDefault := r.DefaultNetworkInterface()
+		// DNS-only changes may not produce a default-interface callback. Invalidate
+		// cached answers without closing active application connections.
+		if previousDefault != nil && currentDefault != nil && previousDefault.Index == currentDefault.Index && previousDefault.Name == currentDefault.Name && !slices.Equal(previousDefault.DNSServers, currentDefault.DNSServers) {
+			r.networkGeneration.Add(1)
+			if dnsRouter := service.FromContext[adapter.DNSRouter](r.ctx); dnsRouter != nil {
+				dnsRouter.ClearCache()
+			}
+		}
 		if len(newInterfaces) > 0 && !slices.EqualFunc(oldInterfaces, newInterfaces, func(oldInterface adapter.NetworkInterface, newInterface adapter.NetworkInterface) bool {
 			return oldInterface.Interface.Index == newInterface.Interface.Index &&
 				oldInterface.Interface.Name == newInterface.Interface.Name &&

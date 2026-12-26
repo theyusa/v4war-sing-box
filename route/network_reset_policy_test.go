@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -243,4 +244,36 @@ func TestRapidInterfaceABAOnlyResetsLatestGeneration(t *testing.T) {
 			})
 		})
 	}
+}
+
+type dnsSnapshotTestPlatform struct {
+	networkResetPolicyTestPlatform
+	interfaces []adapter.NetworkInterface
+}
+
+func (*dnsSnapshotTestPlatform) UsePlatformNetworkInterfaces() bool { return true }
+func (p *dnsSnapshotTestPlatform) NetworkInterfaces() ([]adapter.NetworkInterface, error) {
+	return p.interfaces, nil
+}
+func TestDefaultInterfaceDNSOnlyChangeInvalidatesCache(t *testing.T) {
+	dns := new(networkResetPolicyTestDNS)
+	ctx := service.ContextWith[adapter.DNSRouter](t.Context(), dns)
+	iface := control.Interface{Name: "wlan0", Index: 12, Flags: net.FlagUp}
+	old := adapter.NetworkInterface{Interface: iface, DNSServers: []string{"192.0.2.53"}}
+	platform := &dnsSnapshotTestPlatform{interfaces: []adapter.NetworkInterface{old}}
+	connections := new(countingConnectionManager)
+	nm := &NetworkManager{ctx: ctx, logger: log.NewNOPFactory().Logger(), platformInterface: platform, interfaceFinder: control.NewDefaultInterfaceFinder(), interfaceMonitor: &resetPolicyDefaultMonitor{iface: &iface}, connectionManager: connections}
+	nm.networkInterfaces.Store([]adapter.NetworkInterface{old})
+	require.NoError(t, nm.UpdateInterfaces())
+	require.Zero(t, dns.clears)
+	changed := old
+	changed.DNSServers = []string{"192.0.2.54"}
+	platform.interfaces = []adapter.NetworkInterface{changed}
+	require.NoError(t, nm.UpdateInterfaces())
+	require.Equal(t, 1, dns.clears)
+	require.Equal(t, uint64(1), nm.NetworkGeneration())
+	require.Zero(t, connections.closeAllCalls)
+	require.NoError(t, nm.UpdateInterfaces())
+	require.Equal(t, 1, dns.clears)
+	require.Equal(t, uint64(1), nm.NetworkGeneration())
 }
