@@ -292,6 +292,9 @@ func (c *Client) suppressDirectAAAA(transport adapter.DNSTransport, message *dns
 }
 
 func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(response *dns.Msg) bool, allowWait bool) (*exchangeOperation, *dns.Msg, exchangeStatus, error) {
+	if len(options.AllowedTransportTags) > 0 && !slices.Contains(options.AllowedTransportTags, transport.Tag()) {
+		return nil, nil, exchangeDone, E.New("DNS transport excluded by fallback policy")
+	}
 	err := ctx.Err()
 	if err != nil {
 		return nil, nil, exchangeDone, err

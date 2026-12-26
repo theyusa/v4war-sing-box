@@ -25,6 +25,7 @@ func TLSClientHello(ctx context.Context, metadata *adapter.InboundContext, reade
 		metadata.Protocol = C.ProtocolTLS
 		if domain := M.ParseSocksaddrHostPort(clientHello.ServerName, 0).Fqdn; domain != "" {
 			metadata.Domain = domain
+			metadata.SniffedDomain = domain
 		}
 		return nil
 	}

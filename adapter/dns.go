@@ -39,6 +39,7 @@ type DNSClient interface {
 
 type DNSQueryOptions struct {
 	Transport              DNSTransport
+	AllowedTransportTags   []string
 	Strategy               C.DomainStrategy
 	LookupStrategy         C.DomainStrategy
 	DisableCache           bool

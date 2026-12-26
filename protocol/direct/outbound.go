@@ -45,14 +45,15 @@ type parallelResolveDialer interface {
 
 type Outbound struct {
 	outbound.Adapter
-	ctx            context.Context
-	logger         logger.ContextLogger
-	network        adapter.NetworkManager
-	dialer         parallelResolveDialer
-	domainStrategy C.DomainStrategy
-	isEmpty        bool
-	myAddresses    common.TypedValue[[]netip.Prefix]
-	icmpPort       *ping.Port
+	ctx                         context.Context
+	logger                      logger.ContextLogger
+	network                     adapter.NetworkManager
+	dialer                      parallelResolveDialer
+	domainStrategy              C.DomainStrategy
+	adaptiveIPv4FallbackServers []string
+	isEmpty                     bool
+	myAddresses                 common.TypedValue[[]netip.Prefix]
+	icmpPort                    *ping.Port
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.DirectOutboundOptions) (adapter.Outbound, error) {
@@ -75,11 +76,18 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		logger:  logger,
 		network: service.FromContext[adapter.NetworkManager](ctx),
 		//nolint:staticcheck
-		domainStrategy: C.DomainStrategy(options.DomainStrategy),
-		dialer:         outboundDialer.(parallelResolveDialer),
+		domainStrategy:              C.DomainStrategy(options.DomainStrategy),
+		adaptiveIPv4FallbackServers: options.AdaptiveIPv4FallbackServers,
+		dialer:                      outboundDialer.(parallelResolveDialer),
 		isEmpty: reflect.DeepEqual(options.DialerOptions, option.DialerOptions{
 			AbstractDialerOptions: option.AbstractDialerOptions{UDPFragmentDefault: true},
 		}),
+	}
+	// A custom resolver strategy or interface/address binding must retain its explicit policy.
+	if options.DomainResolver != nil && C.DomainStrategy(options.DomainResolver.Strategy) != C.DomainStrategyAsIS ||
+		options.BindInterface != "" || options.Inet4BindAddress != nil || options.Inet6BindAddress != nil ||
+		options.NetworkStrategy != nil || len(options.NetworkType) > 0 || len(options.FallbackNetworkType) > 0 {
+		outbound.adaptiveIPv4FallbackServers = nil
 	}
 	//nolint:staticcheck
 	if options.ProxyProtocol != 0 {
@@ -172,7 +180,8 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	}
-	return h.dialer.DialContext(ctx, network, destination)
+	conn, err := h.dialer.DialContext(ctx, network, destination)
+	return h.retryIPv4(ctx, network, destination, nil, conn, err)
 }
 
 func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -254,7 +263,8 @@ func (h *Outbound) DialParallel(ctx context.Context, network string, destination
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	}
-	return h.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, nil, 0)
+	conn, err := h.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, nil, 0)
+	return h.retryIPv4(ctx, network, destination, destinationAddresses, conn, err)
 }
 
 func (h *Outbound) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr, networkStrategy *C.NetworkStrategy, fallbackDelay time.Duration) (net.Conn, error) {
@@ -271,7 +281,11 @@ func (h *Outbound) DialParallelNetwork(ctx context.Context, network string, dest
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 	}
-	return h.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, networkStrategy, fallbackDelay)
+	conn, err := h.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, networkStrategy, fallbackDelay)
+	if networkStrategy != nil {
+		return conn, err
+	}
+	return h.retryIPv4(ctx, network, destination, destinationAddresses, conn, err)
 }
 
 func (h *Outbound) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, destinationAddresses []netip.Addr, networkStrategy *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {

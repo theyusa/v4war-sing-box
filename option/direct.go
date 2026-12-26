@@ -15,6 +15,7 @@ type DirectInboundOptions struct {
 }
 
 type _DirectOutboundOptions struct {
+	AdaptiveIPv4FallbackServers []string `json:"adaptive_ipv4_fallback_servers,omitempty" reference:"dns_server"`
 	DialerOptions
 	// Deprecated: Use Route Action instead
 	OverrideAddress string `json:"override_address,omitempty" schema:"omit"`

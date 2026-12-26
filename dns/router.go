@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic" // lx: SPEC 167
@@ -137,7 +138,7 @@ func (r *Router) Initialize(rules []option.DNSRule) error {
 
 // lx:begin lx_command
 // Rules exposes the live DNS rule table for the SPEC 014 GetRules command RPC
-// (adapter.DNSRouter has no rule getter upstream — see adapter/dns.go). Read under
+// (adapter.DNSRouter has no rule getter upstream â€” see adapter/dns.go). Read under
 // rulesAccess because Start/Close swap r.rules under the same lock.
 func (r *Router) Rules() []adapter.DNSRule {
 	r.rulesAccess.RLock()
@@ -317,7 +318,7 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak
 			} else {
 				r.logger.DebugContext(ctx, "match[", currentRuleIndex, "] => ", currentRule.Action())
 			}
-			r.ruleMatched(ctx, currentRuleIndex, currentRule) // lx: SPEC 139 trace, SPEC 167 count — legacy mode
+			r.ruleMatched(ctx, currentRuleIndex, currentRule) // lx: SPEC 139 trace, SPEC 167 count â€” legacy mode
 			switch action := currentRule.Action().(type) {
 			case *R.RuleActionDNSRoute:
 				transport, loaded := r.transport.Transport(action.Server)
@@ -380,7 +381,7 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak
 		}
 	}
 	transport := r.transport.Default()
-	r.countFinalHit(ctx) // lx: SPEC 167 — final, legacy mode
+	r.countFinalHit(ctx) // lx: SPEC 167 â€” final, legacy mode
 	return transport, nil, -1
 }
 
@@ -782,8 +783,8 @@ func (r *Router) walkDNSRules(ctx context.Context, rules []adapter.DNSRule, mess
 	if len(state.armedRules) > 0 {
 		return exchangeWithRulesResult{}, &dnsWalkSuspension{drain: true}
 	}
-	traceDNSRule(ctx, -1, nil) // lx: SPEC 139 — final
-	r.countFinalHit(ctx)       // lx: SPEC 167 — final
+	traceDNSRule(ctx, -1, nil) // lx: SPEC 139 â€” final
+	r.countFinalHit(ctx)       // lx: SPEC 167 â€” final
 	return exchangeWithRulesResult{}, &dnsWalkSuspension{pending: &dnsPendingExchange{transport: r.transport.Default(), options: state.effectiveOptions}}
 }
 
@@ -1062,6 +1063,10 @@ func (r *Router) lookupWithRulesType(ctx context.Context, rules []adapter.DNSRul
 	}
 	if exchangeResult.err != nil {
 		return nil, exchangeResult.err
+	}
+	if len(options.AllowedTransportTags) > 0 &&
+		(exchangeResult.transport == nil || !slices.Contains(options.AllowedTransportTags, exchangeResult.transport.Tag())) {
+		return nil, E.New("DNS result has no permitted fallback transport")
 	}
 	if exchangeResult.response.Rcode != mDNS.RcodeSuccess {
 		return nil, RcodeError(exchangeResult.response.Rcode)
@@ -1412,6 +1417,9 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 				case *R.RuleActionReject:
 					return nil, &R.RejectedError{Cause: action.Error(ctx)}
 				case *R.RuleActionPredefined:
+					if len(options.AllowedTransportTags) > 0 {
+						return nil, E.New("predefined DNS result excluded by fallback policy")
+					}
 					responseAddrs = nil
 					if action.Rcode != mDNS.RcodeSuccess {
 						err = RcodeError(action.Rcode)

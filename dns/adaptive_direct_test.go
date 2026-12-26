@@ -72,3 +72,17 @@ func TestAdaptiveDirectAAAAPolicy(t *testing.T) {
 	n.current = nil
 	query(direct, "public.example.", C.DomainStrategyAsIS, false, false, false)
 }
+
+func TestFallbackDNSRejectsNonDirectTransport(t *testing.T) {
+	remote := &fakeDNSTransport{tag: "final", address: netip.MustParseAddr("192.0.2.8")}
+	router := raceTestRouter(t, remote)
+	opts := adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only, AllowedTransportTags: []string{"direct"}}
+	_, err := router.Lookup(t.Context(), "example.org", opts)
+	require.Error(t, err)
+	require.Zero(t, remote.queryCount.Load())
+	opts.AllowedTransportTags = []string{"final"}
+	addresses, err := router.Lookup(t.Context(), "example.org", opts)
+	require.NoError(t, err)
+	require.Equal(t, []netip.Addr{remote.address}, addresses)
+	require.EqualValues(t, 1, remote.queryCount.Load())
+}
