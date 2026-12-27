@@ -11,6 +11,8 @@
 | Source | issue [#97](https://github.com/Leadaxe/sing-box-lx/issues/97) by Grey0808, 2026-12-20, with a fix branch for `hysteria2`; the owner's decision of 2026-12-21: a fork of `sing-quic` with the author's fix and the same for TUIC, merged into both lines |
 | History | [HISTORY.md](HISTORY.md) |
 
+> **The fork is not on the 1.15 line since 2026-12-24.** Upstream `sing-quic` handles the datagrams in the reader goroutine in all three clients (`1a2916e`), and `go.mod` takes the upstream module; checked on the loopback: 1000 packets of a burst arrive in order through each of the three ([SPEC 155](../155-UPSTREAM_MIGRATION_1_15/SPEC.md#5a-progress)). The 1.14 line keeps the fork until the change reaches `stable`. Below is the 1.14 line; the numbers and the acceptance of `lx-1.15` are of 2026-12-21.
+
 ## Problem
 
 The `hysteria2`, `tuic` and `hysteria` clients of `sing-quic` started a goroutine for every
@@ -77,6 +79,10 @@ Upstream `sing-quic` handles the client datagrams in order (SagerNet/sing-quic#2
 change), and the pin in `upstream/stable` carries it — remove the `replace` and the submodule.
 Until then every upstream bump of `sing-quic` means the same two commits on top of the new pin
 (runbook §1.1).
+
+**Met on the 1.14 line** 2026-12-24: the pin `4e091c605615` carries `1a2916e` by Grey0808, the same
+change for all three clients ([the sync](../051-UPSTREAM_MERGES/HISTORY.md#sync-2026-12-24)). The
+fork stays until a separate decision and adds only the order tests.
 
 ## Related
 

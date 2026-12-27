@@ -438,8 +438,9 @@ AWG — это WireGuard с обфускацией против DPI: AWG2 мен
 для `awg-quick`. С `with_awg` поля передаются в device. Конфиг без единого
 AWG-поля — обычный WireGuard endpoint, байт-в-байт как в апстриме.
 
-Рантайм — на `Leadaxe/wireguard-go-awg2-lx` (sagernet/wireguard-go + AmneziaWG-обфускация,
-подключён через сабмодуль `submodules/wireguard-go`).
+Обфускация — слой между модулем WireGuard в ядре и UDP-сокетом
+([как это работает](amneziawg-explained.ru.md#61-обфускация--слой-между-wireguard-и-сокетом)).
+Все поля ядро проверяет при загрузке конфига, и `sing-box check` показывает те же ошибки.
 
 ## 2.1 Модель: AWG1 vs AWG2 vs AWG3
 
@@ -489,7 +490,7 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
   JSON-строка.
 
 > ⚠️ Четыре диапазона не должны перекрываться; unset-заголовок считается своим
-> WireGuard-дефолтом. Иначе device отвергает конфиг с `headers must not overlap`.
+> WireGuard-дефолтом. Иначе конфиг не загружается: `amneziawg: h1 and h2 must not overlap`.
 > Задавайте все четыре вместе, как это делают AWG2-экспорты.
 
 ## 2.4 CPS-декои `i1`–`i5` и формат тегов
@@ -508,6 +509,7 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
 |-----|--------|
 | `<b 0xHEX>` | статические байты (литеральный hex) |
 | `<t>` | текущее время, Unix-секунды, 4 байта |
+| `<c>` | счётчик пакетов, 4 байта, старший первым: на каждом рукопожатии случайное значение, с каждым отправленным пакетом `i1`–`i5` на единицу больше; аргумента нет |
 | `<r N>` | N случайных байт |
 | `<rc N>` | N случайных латинских букв |
 | `<rd N>` | N случайных цифр |
@@ -586,11 +588,11 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
 
 `s4` добавляет junk перед каждым transport-пакетом, поэтому AWG-endpoint требует
 `mtu` ниже, чем обычный WireGuard. `s3` паддит только cookie-reply и на бюджет не
-влияет. Слишком большой `mtu` не мешает рукопожатию, но ломает передачу данных:
+влияет. Слишком большой `mtu` не мешает рукопожатию, но ломает передачу данных. С флагом DF на
+сокете в логе предупреждение:
 
 ```
-peer(…) - received handshake response
-peer(…) - failed to send data packets: write udp4 …: sendmsg: message too long
+peer(…): data transmission failed: … message too long
 ```
 
 Бюджет против 1500-байтового пути:
@@ -633,13 +635,32 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 | `[Interface] RandomTrailers / DisableCookies = on` (AWG3) | корень endpoint `"random_trailers": true` / `"disable_cookies": true` |
 | `[Peer] PublicKey / PresharedKey` | `peers[0].public_key` / `pre_shared_key` |
 | `[Peer] Endpoint host:port` | `peers[0].address` + `peers[0].port` |
-| `[Peer] AllowedIPs / PersistentKeepalive` | `peers[0].allowed_ips` / `persistent_keepalive_interval` (`N` или `"N-M"` для AWG3-диапазона) |
+| `[Peer] AllowedIPs = 0.0.0.0/0, ::/0` | не нужен: единственный пир и так несёт все адреса ([ниже](#ключ-allowed_ips-устарел)) |
+| `[Peer] PersistentKeepalive` | `peers[0].persistent_keepalive_interval` (`N` или `"N-M"` для AWG3-диапазона) |
 
 Если `awg.conf` опускает `MTU` или ставит WireGuard-дефолт `1420`, понизьте его для AWG2
 по бюджету из [§2.6](#26-бюджет-mtu).
 
 Экспорт `vpn://` приложения Amnezia несёт те же ключи (`awg` → `last_config` →
 `config` — это текст `.conf` выше); `protocol_version: "3.1"` там означает AWG3-сервер.
+
+### Ключ `allowed_ips` устарел
+
+Без `allowed_ips` первый пир несёт все адреса, а что идёт в туннель, решают `route.rules`. В 1.15 ключ
+ещё действует как в WireGuard. Ядро пишет предупреждение и уберёт ключ в 1.17.0:
+
+```
+`allowed_ips` in WireGuard peers is deprecated in sing-box 1.15.0 and will be removed in sing-box 1.17.0, checkout documentation for migration: …
+```
+
+| Конфиг | Что написать |
+|---|---|
+| Один пир, `0.0.0.0/0` и `::/0` | убрать ключ, ничего не изменится |
+| Один пир, только часть сетей | убрать ключ, сети перенести в `ip_cidr` правил `route.rules` |
+| Несколько пиров | дать каждому пиру `tag` и называть пира там, где используется endpoint: `"outbound": {"tag": "wg", "peer": "office"}`. Один тег endpoint'а означает первого пира |
+
+`allowed_ips` и `tag` вместе не работают: `peer tag is not supported with allowed_ips`. Если
+`allowed_ips` есть у одного пира, он нужен у всех: `missing allowed ips for peer 1`.
 
 ## 2.8 Примеры
 
@@ -670,7 +691,6 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
       "port": 51821,
       "public_key": "<server-public-key-base64>",
       "pre_shared_key": "<preshared-key-base64>",
-      "allowed_ips": ["0.0.0.0/0", "::/0"],
       "persistent_keepalive_interval": 25
     }
   ]
@@ -712,7 +732,6 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
       "port": 30565,
       "public_key": "<server-public-key-base64>",
       "pre_shared_key": "<preshared-key-base64>",
-      "allowed_ips": ["0.0.0.0/0", "::/0"],
       "persistent_keepalive_interval": "25-35"    // AWG3-диапазон; обычное число тоже работает
     }
   ]
@@ -729,7 +748,7 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
   "jc": 4, "jmin": 40, "jmax": 70,
   "id": "www.google.com", "ip": "quic", "ib": "chrome",
   "peers": [ { "address": "engage.cloudflareclient.com", "port": 2408,
-    "public_key": "<server-public-key-base64>", "allowed_ips": ["0.0.0.0/0", "::/0"],
+    "public_key": "<server-public-key-base64>",
     "persistent_keepalive_interval": 25 } ]
 }
 ```
@@ -740,7 +759,11 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 |--------|--------|
 | любое AWG-поле, собрано без `with_awg` | `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg` |
 | `jmin` больше `jmax` | `amneziawg: jmin (70) must be <= jmax (40)` |
-| диапазонные `h1`–`h4`, которые пересекаются | `headers must not overlap` |
+| `h1`–`h4` пересекаются, незаданный считается за `1`–`4` | `amneziawg: h1 and h2 must not overlap` |
+| незнакомый тег в `i1`–`i5` | `amneziawg: parse i2: tag <q>: unknown tag` |
+| `<c>` с аргументом, `<c 8>` | `amneziawg: parse i2: tag <c>: unexpected argument` |
+| битый hex, длина больше 65535, незакрытый тег | `amneziawg: parse i1: tag <b>: encoding/hex: invalid byte: …` / `… tag <r>: length 70000 out of range [0, 65535]` / `amneziawg: parse i1: missing enclosing >` |
+| размер, который не влезает в датаграмму | `amneziawg: s4 (70000) must be <= 63487`; пределы `s1`, `s2`, `s3`, `jc` и `jmax` — около 65535 |
 | `i1` вместе с `id`/`ip`/`ib` | `amneziawg: id/ip/ib masquerade conflicts with an explicit i1; use one or the other` |
 | `id`/`ib` заданы, `ip` нет | `amneziawg: ip (masquerade protocol) is required when id/ib is set; one of quic\|dns\|stun\|sip` |
 | `ip` не из набора | `amneziawg: unknown masquerade protocol "ftp"; one of quic\|dns\|stun\|sip` |
@@ -782,14 +805,14 @@ AmneziaWG делит параметры на серверные и клиент�
 | `rekey_timeout` | int \| `"min-max"` секунд | `""` (WireGuard 5) | клиент | Интервал между повторами рукопожатия; джиттер к нему добавляется. Минимум диапазона — пол между двумя инициациями. |
 | `reject_after_time` | int \| `"min-max"` секунд | `""` (WireGuard 180) | клиент | После этого ключевая пара отвергается. Там, где протокол не должен рано выбрасывать ключи, берётся максимум диапазона. |
 | `keepalive_timeout` | int \| `"min-max"` секунд | `""` (WireGuard 10) | клиент | Пассивный keepalive после принятых данных. |
-| `max_handshake_attempts` | int \| `"min-max"` | `""` (WireGuard 18) | клиент | Повторы до отказа от цикла рукопожатий; после отказа срабатывает self-heal rebind. Перевыбирается на каждый цикл. |
+| `max_handshake_attempts` | int \| `"min-max"` | `""` (цикл длится 90 с) | клиент | Повторы до отказа от цикла рукопожатий; пакеты, которые его ждали, тогда отбрасываются. Выбирается заново на каждый цикл. |
 | `peers[].persistent_keepalive_interval` | int \| `"min-max"` секунд | `0` (выкл) | клиент | Число WireGuard или AWG3-диапазон, перевыбираемый при каждом взводе. |
 
 Замечания:
 
 - Nonce защиты заголовка берётся из паддинга, поэтому на рукопожатие обычного размера
-  (`s1`=0) ключ применить нельзя. Такой конфиг отвергают и проверка конфига
-  ([§2.9](#29-ошибки-валидации-дословно)), и устройство.
+  (`s1`=0) ключ применить нельзя. Такой конфиг не загружается
+  ([§2.9](#29-ошибки-валидации-дословно)).
 - `content_padding_addition` и `random_trailers` увеличивают пакеты, но бюджет MTU из
   [§2.6](#26-бюджет-mtu) от этого не меняется: кламп по UDP-окну держит добавки в
   размерах, которые путь уже пропускал. `mtu` держите на значении, рекомендованном
@@ -835,6 +858,7 @@ Endpoint `masque-client` переносит целые IP-пакеты пове�
 | `private_key` | string (base64) | с профилем | — | клиентский EC private key, DER. Из него при загрузке выпускается клиентский сертификат |
 | `public_key` | string (base64) | с профилем | — | PKIX public key сервера, DER, ECDSA. По нему проверяется подлинность сервера |
 | `handshake_detour` | string | — | нет | тег узла, через который открывается туннель; трафик потом идёт напрямую, а страна выхода — страна этого узла ([§3.13](#313-открытие-через-другой-узел--handshake_detour)). Только с `profile: cloudflare` |
+| `handshake_detour_warmup` | bool | `true` | нет | перед тем как соединение `handshake_detour` перейдёт на прямую линию, узел проводит там полное рукопожатие с тем же сервером; `false` выключает ([§3.13](#313-открытие-через-другой-узел--handshake_detour)). Без `handshake_detour` ни на что не влияет |
 
 `private_key` и `public_key` без `profile: cloudflare` — ошибка загрузки. Сон по простою и очередь приёма задаются вне узла:
 `lx.masque.idle_timeout` ([§3.8](#38-сон-и-keepalive)) и `lx.masque.receive_queue` ([§3.7](#37-версия-http)).
@@ -852,7 +876,7 @@ Endpoint `masque-client` переносит целые IP-пакеты пове�
 | `disable_version_fallback` | bool | `false` | запретить откат на версию ниже. С `version: 3` h2 не стартует и рядом с молчащим h3 ([§3.7](#37-версия-http)) |
 | `protocol` | string | `connect-ip` | токен протокола в запросе CONNECT |
 | `http2_connect_mode` | string | `extended` | `extended` — Extended CONNECT, `plain` — обычный CONNECT на HTTP/2 |
-| `capsule_include_context_id` | bool | — | включать ли context ID в капсулы на потоке |
+| `disable_capsule_context_id` | bool | `false` | не класть context ID в капсулы на потоке. Прежний ключ `capsule_include_context_id` с обратным смыслом — ошибка загрузки |
 | `path` | string | `/.well-known/masque/ip/{target}/{ipproto}/` | путь запроса |
 | `headers` | object | — | дополнительные заголовки запроса; `Host` задаёт authority |
 | `username`, `password` | string | — | авторизация на своём сервере |
@@ -882,7 +906,7 @@ Endpoint `masque-client` переносит целые IP-пакеты пове�
 | Апстримный ключ | Значение профиля |
 |---|---|
 | `protocol` | `cf-connect-ip` |
-| `capsule_include_context_id` | `false` |
+| `disable_capsule_context_id` | `true`; `false` в конфиге его не отменяет, ядро не отличает его от отсутствия ключа |
 | `http2_connect_mode` | `plain` |
 | `mtu` | `1300`: столько нужно первому пакету QUIC от Chrome по IPv6, а разделённые пакеты IPv6 WARP теряет ([подробнее](masque-explained.ru.md#46-по-ipv6-пакет-должен-проходить-через-warp-целиком)) |
 | `keep_alive_period` | `30s`; на h3 фактический период — не больше 15 с, половина срока простоя QUIC (30 с, если не задан `idle_timeout`) |
@@ -999,7 +1023,7 @@ ClientHello на h2 защищают узловой `tls.fragment` и секци
   - без профиля → `handshake_detour requires profile: cloudflare`;
   - вместе с `detour` → `handshake_detour conflicts with detour: the traffic of the node goes directly`;
   - с `version: 1` или `2` → `handshake_detour requires HTTP/3: remove version …`;
-  - с адресом IPv6 в `server` → `handshake_detour requires an IPv4 server: …`;
+  - с адресом IPv6 в `server` и без него в `address` → `handshake_detour with an IPv6 server requires an IPv6 address in address: …`;
   - тег никого не называет → `handshake_detour: unknown outbound/endpoint tag: …`;
   - тег самого узла или jump-сервер, чей путь идёт через этот узел →
     `handshake_detour is the endpoint itself`, `handshake_detour goes through the endpoint itself: a -> b -> warp`.
@@ -1123,8 +1147,9 @@ Jump-сервер — любой исходящий, группа или endpoin
 
 1. открывает через jump-сервер временный туннель к тому же серверу по HTTP/2;
 2. внутри него открывает своё соединение по HTTP/3;
-3. ждёт до 1 с первый крупный пакет WARP, переводит соединение на прямую линию и ждёт там ответ на
-   DNS-запрос `cloudflare.com` к `1.1.1.1`, отправленный через туннель;
+3. ждёт до 1 с первый крупный пакет WARP, проводит на прямой линии полное рукопожатие с тем же сервером, переводит
+   туда соединение и ждёт там ответ на
+   DNS-запрос `cloudflare.com` к `1.1.1.1` (с сервером на IPv6 — к `2606:4700:4700::1111`), отправленный через туннель;
 4. закрывает временный туннель, ждёт до 1 с крупный пакет WARP на прямой линии и начинает нести трафик.
 
 **Чего стоит ключ при открытии туннеля:**
@@ -1133,14 +1158,37 @@ Jump-сервер — любой исходящий, группа или endpoin
 |---|---|---|
 | обычная | около 1 с (с jump-сервером в США 2–3 с) | 0,3 с |
 | не пропускает крупные пакеты: другой VPN под туннелем, PPPoE, часть мобильных сетей | около 3 с, в худшем случае около 10 с; после каждой смены сети и не чаще раза в час | 0,3 с |
+| теряет пакеты, на стенде 20% | около 2 с, в одном открытии из десяти 5 с и дольше; в худшем случае 8 с | — |
 
 **Линия, которая не пропускает крупные пакеты.** Если пакет из шага 4 не пришёл, узел открывает туннель ещё
 раз, сразу и в узком режиме: без крупных пакетов и без ожиданий. Узкий режим он помнит час или до смены
 сети; до тех пор открытие одно. В логе появляется строка INFO `the direct line carries no large datagrams,
 reopening for a narrow line; remembered for 1h`.
 
-**Линия с потерями.** Крупный пакет WARP шлёт один раз. Если он потерялся, узел принимает обычную линию за
-ту, что крупные пакеты не пропускает, и час работает без них: при потерях 20% так вышло в 6 открытиях из 30.
+**Туннель открыт, но молчит.** После шага 3 WARP должен подтвердить новый адрес узла. Если пакет этой проверки
+потерялся, WARP 10 секунд и дольше почти ничего не присылает. Узел видит это по размерам ответов, сразу
+открывает туннель заново, не больше двух раз, и только потом начинает нести трафик. В логе появляется строка INFO
+`the server has not verified the address of the direct line, reopening`.
+
+**Сеть, которая обрывает соединения без начала.** На прямую линию соединение приходит уже открытым, и некоторые сети
+такой поток обрывают: туннель подключён, а данные не идут. Поэтому перед переездом узел с того же порта проводит
+с тем же сервером полное рукопожатие QUIC, без вашего сертификата, и бросает его. На прямой линии сеть теперь видит
+обычное начало соединения с именем из `tls.server_name`. К открытию это добавляет один круг до WARP, обычно 0,1 с, не
+больше 0,4 с. Если рукопожатие не удалось, соединение всё равно переезжает, на тот же порт. В логе строка INFO `handshake on the
+direct line before the move done in … ms` или `… failed after … ms, moving without it: …`. С ECH такого
+рукопожатия нет. `handshake_detour_warmup`: `false` его выключает: открытие короче на этот круг, а в такой сети туннель молчит.
+
+**Если WARP с `handshake_detour` не идёт,** действуйте по порядку:
+
+1. Уберите `handshake_detour` и подберите в `tls.server_name` имя, с которым в этой сети открывается обычный WARP,
+   например `"tls": { "server_name": "2gis.com" }`. По умолчанию стоит `www.cloudflare.com`;
+   если сеть его не пропускает, нужно другое.
+2. Если нужна другая страна, верните `handshake_detour`, а имя оставьте. Рукопожатие на прямой линии включится само;
+   `done` в строке выше значит, что ответ на него пришёл, `failed` — что нет.
+3. Если с jump-сервером туннель молчит, а без него работает, задайте `"handshake_detour_warmup": false`.
+
+**Линия с потерями.** Если крупный пакет WARP потерялся, узел принимает обычную линию за
+ту, что крупные пакеты не пропускает, и час работает без них.
 
 **Jump-сервер нужен при каждом открытии**: при старте, после обрыва, после смены сети и каждый раз, когда
 узел просыпается. Между открытиями он может быть выключен.
@@ -1152,15 +1200,17 @@ reopening for a narrow line; remembered for 1h`.
 | Текст в логе и в `lastError` | Что случилось |
 |---|---|
 | `handshake detour <тег>: <причина>` | jump-сервер не отвечает или временный туннель не открылся |
-| `handshake detour <тег>: the server that answered is not WARP, 3 tries: …` | по TCP на этом адресе стоит другой сервер Cloudflare: возьмите другой jump-сервер или другой `server`; либо jump-сервер идёт не по адресу, а по имени сайта: включите `lx.sniff_guard` (ниже) |
+| `handshake detour <тег>: the server that answered is not WARP, 6 tries: …` | по TCP на этом адресе стоит другой сервер Cloudflare: возьмите другой jump-сервер или другой `server`; либо jump-сервер идёт не по адресу, а по имени сайта: включите `lx.sniff_guard` (ниже) |
+| `handshake detour <тег>: …; the server address is IPv6, the jump server has to support IPv6` | временный туннель к серверу на IPv6 не открылся: скорее всего, у jump-сервера нет IPv6 |
 | `handshake through <тег>: <причина>` | временный туннель открыт, а соединение внутри него — нет |
 | `move to the direct line: no answer; UDP to the server may be blocked` | прямая линия не пропускает UDP до сервера |
+| `move to the direct line: the server went silent after the first answer` | WARP по IPv6 три раза подряд замолчал при переезде; узел попробует снова после паузы |
 | `move to the direct line: <причина>` | прямой сокет не открылся или соединение оборвалось во время переезда |
 
 **Jump-сервер, который идёт по имени.** Некоторые прокси-серверы читают имя сайта в первом пакете соединения и
 идут по нему, а не на адрес WARP. Туннель тогда не открывается: отвечает другой сервер или соединение
 кончается с `EOF`. [`lx.sniff_guard`](lx-block.ru.md#lxsniff_guard--защита-от-перенаправления-по-sni) с методом в
-секции `tls` прячет имя: две из трёх попыток открытия разрезают пакет, а когда разрезанный прошёл, следующие
+секции `tls` прячет имя: все попытки открытия, кроме одной, разрезают пакет, а когда разрезанный прошёл, следующие
 открытия через этот сервер начинают с него. Без блока защиты нет.
 
 Что ключу нужно и чего он стоит:
@@ -1168,7 +1218,7 @@ reopening for a narrow line; remembered for 1h`.
 - `profile: cloudflare`. Те же ключи, записанные полностью, без профиля, не подходят.
 - На узле нет `detour`, `version: 1` и `version: 2`: узел работает только по HTTP/3 и на HTTP/2 не
   переходит.
-- `server` — адрес IPv4 или домен; домен разрешается в IPv4.
+- `server` — адрес IPv4 или IPv6 либо домен; домен разрешается в IPv4, а если адреса IPv4 нет — в IPv6. По IPv6 берите `2606:4700:103::2`, порт 443, запасной — `2606:4700:104::2`; `2606:4700:103::3` и `2606:4700:102::2` не подходят. IPv6 должны пропускать и jump-сервер, и своя линия, а в `address` нужен адрес IPv6. Открытие по IPv6 занимает на стенде 3,1 с от запуска ядра против 2,8 с по IPv4. В 5–25% открытий WARP замолкает при переходе на прямую линию; узел сам открывает туннель заново, это добавляет около 2,4 с, в логе строка INFO `the server has gone silent on the direct line, reopening`. TCP по IPv6 внутри туннеля идёт меньшими сегментами, а пакеты UDP по IPv6 в 1300 байт не проходят (1252 проходят).
 - Сервер должен отвечать и по HTTP/2: `162.159.198.2` отвечает, `162.159.198.1` — нет.
 - Jump-сервер не должен идти через этот же узел: ни по `detour`, ни в цепочке, ни как член группы.
 - [`chain`](lx-chain.ru.md) такой узел обходит: `detour` он не получает, причину называет

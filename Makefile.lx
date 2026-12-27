@@ -37,6 +37,10 @@
 # with_ikev2 (upstream 1.15.0-beta.1, added with the sync of 2026-12-12) has the same
 # shape (include/ikev2.go) and is in the AAR as well.
 #
+# with_netbird is IN every build (owner decision, 2026-12-25): upstream's NetBird endpoint
+# and DNS server, set up in the config by hand. The AAR takes the tag from ffi.json. Cost:
+# about 3 MB of a linux/arm64 binary, about 4.5 MB of the AAR.
+#
 # with_lxd gates the `sing-box lxd` daemon (package lxd/) and is SEPARATE from
 # with_lx_command, which gates the libbox command-protocol extensions of SPEC 014
 # (URLTestOutbound, GetRules, GetGroups — LxBox needs those). They were one tag
@@ -53,7 +57,7 @@
 # decision, 2026-11-25): the `impair` test outbound (SPEC 164, FEATURE 020), so a
 # degraded link can be set up on any installed core for diagnostics. It costs
 # about 150 KB and does nothing unless a config declares `type: impair`.
-LX_TAGS ?= with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_xhttp,with_awg,with_lx_command,with_lxd,with_openvpn,with_openconnect,with_ikev2,with_lx_chain,with_tailscale,with_trusttunnel,with_acme,with_ccm,with_ocm,with_cloudflared,with_usbip,with_lx_impair
+LX_TAGS ?= with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_xhttp,with_awg,with_lx_command,with_lxd,with_openvpn,with_openconnect,with_ikev2,with_lx_chain,with_tailscale,with_netbird,with_trusttunnel,with_acme,with_ccm,with_ocm,with_cloudflared,with_usbip,with_lx_impair
 
 # lx build counter over a given upstream base (override in CI/release: make -f Makefile.lx lx-build LX_BUILD=3).
 LX_BUILD ?= 1
@@ -86,7 +90,8 @@ LX_OUTPUT  ?= sing-box
 # protoc build number does not leak into the output. gofumpt normalises imports to match
 # the committed style. Regenerate, never hand-edit, the .pb.go / _grpc.pb.go files.
 LX_PROTOC_GEN_GO_VERSION      ?= v1.36.11
-LX_PROTOC_GEN_GO_GRPC_VERSION ?= v1.5.1
+LX_PROTOC_GEN_GO_GRPC_VERSION ?= v1.6.2
+LX_GOFUMPT_VERSION            ?= v0.12.0
 
 # libbox (AAR / xcframework) is built by upstream's sing-ffi from
 # experimental/libbox/ffi.json since 1.15.0-beta.3. Its tags stay upstream's; the
@@ -99,10 +104,17 @@ LX_FFI_TAGS_ADD    ?= with_xhttp with_awg with_lx_command with_lx_chain with_lx_
 LX_FFI_CONFIG      ?= build/ffi-lx/ffi.json
 LX_FFI_OUT         ?= build/ffi
 LX_FFI_PLATFORM    ?= android
+# The Kotlin compiler sing-ffi takes from PATH. The version lives in kotlin.version, as
+# Go's in go.version: another compiler gives another classes.jar, and F-Droid compares
+# the APK byte for byte with the AAR built in our CI. Bump the file and the sum together.
+LX_KOTLIN_VERSION  ?= $(shell cat kotlin.version)
+LX_KOTLIN_SHA256   ?= eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
+LX_KOTLIN_DIR      ?= build/kotlin
+
 # The Android NDK our CI installs (r28c); sing-ffi matches it by exact revision.
 LX_FFI_NDK_VERSION ?= 28.2.13676358
 
-.PHONY: lx-build lx-version lx-print-tags lx-check lx-proto-install lx-proto lx-docs-check lx-ffi-config lx-libbox
+.PHONY: lx-build lx-version lx-print-tags lx-check lx-proto-install lx-proto lx-docs-check lx-ffi-config lx-kotlinc lx-libbox
 lx-ffi-config: ## Write the lx copy of experimental/libbox/ffi.json (needs jq).
 	@mkdir -p "$(dir $(LX_FFI_CONFIG))"
 	jq --arg pkg "$(abspath experimental/libbox)" \
@@ -112,6 +124,14 @@ lx-ffi-config: ## Write the lx copy of experimental/libbox/ffi.json (needs jq).
 		'.package = $$pkg | .build.tags = ((.build.tags - $$remove) + $$add) | .platforms |= map(if .type == "android" then .ndk_version = $$ndk else . end)' \
 		experimental/libbox/ffi.json > "$(LX_FFI_CONFIG)"
 
+lx-kotlinc: ## Put the Kotlin compiler of kotlin.version into LX_KOTLIN_DIR/kotlinc.
+	mkdir -p "$(LX_KOTLIN_DIR)"
+	curl -fsSL --retry 3 -o "$(LX_KOTLIN_DIR)/kotlinc.zip" \
+		"https://github.com/JetBrains/kotlin/releases/download/v$(LX_KOTLIN_VERSION)/kotlin-compiler-$(LX_KOTLIN_VERSION).zip"
+	echo "$(LX_KOTLIN_SHA256)  $(LX_KOTLIN_DIR)/kotlinc.zip" | shasum -a 256 -c -
+	unzip -qo "$(LX_KOTLIN_DIR)/kotlinc.zip" -d "$(LX_KOTLIN_DIR)"
+	rm "$(LX_KOTLIN_DIR)/kotlinc.zip"
+
 lx-libbox: lx-ffi-config ## Build libbox with sing-ffi and the lx tags (LX_FFI_PLATFORM=android|android-main|android-legacy|apple).
 	go tool sing-ffi build "$(LX_FFI_CONFIG)" --platform "$(LX_FFI_PLATFORM)" \
 		--set "VERSION=$(LX_VERSION)" --set "OUT=$(abspath $(LX_FFI_OUT))" $(LX_FFI_FLAGS)
@@ -119,7 +139,7 @@ lx-libbox: lx-ffi-config ## Build libbox with sing-ffi and the lx tags (LX_FFI_P
 lx-proto-install: ## Install the pinned protoc-gen-go / protoc-gen-go-grpc plugins.
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@$(LX_PROTOC_GEN_GO_VERSION)
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(LX_PROTOC_GEN_GO_GRPC_VERSION)
-	go install mvdan.cc/gofumpt@latest
+	go install mvdan.cc/gofumpt@$(LX_GOFUMPT_VERSION)
 
 lx-proto: lx-proto-install ## Regenerate *.pb.go reproducibly from the merged .proto (needs system protoc on PATH).
 	@command -v protoc >/dev/null 2>&1 || { echo "protoc not found on PATH — install it (e.g. brew install protobuf)"; exit 1; }

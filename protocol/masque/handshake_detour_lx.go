@@ -7,6 +7,7 @@ package masque
 // refer to them.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -20,10 +21,12 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/badhttp"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/lxdatagram"
 	"github.com/sagernet/sing-box/common/lxsniffguard"
 	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	transportHTTP "github.com/sagernet/sing-box/transport/http"
@@ -39,16 +42,25 @@ import (
 // The values of section 2.
 const (
 	carrierTriesLx     = 3
+	foreignTriesLx     = 6 // a server that is not WARP has answered
 	largeDatagramWait  = time.Second
 	moveTimeLx         = 5 * time.Second
 	lineCheckTimeLx    = time.Second                     // O9
 	narrowMemoryLx     = time.Hour                       // O14
 	foreignServerError = "unrecognized peer certificate" // common/tls.VerifyPinnedCertificate
 
+	// needsIPv6Lx goes with an error of the temporary tunnel to a server on IPv6:
+	// the ones of a jump server without it do not name the cause.
+	needsIPv6Lx = "; the server address is IPv6, the jump server has to support IPv6"
+
+	silentMoveLx = "the server has gone silent on the direct line, reopening"
+
 	narrowLineLx        = "the direct line carries no large datagrams, reopening for a narrow line; remembered for 1h"
 	narrowLineOverLx    = "the memory of the narrow direct line is over: 1h has passed"
 	narrowLineChangedLx = "the memory of the narrow direct line is over: the network changed"
 )
+
+var errSilentMoveLx = E.New(silentMoveLx)
 
 // handshakeDetourLx is the dialer of the HTTP/3 client of an endpoint with
 // handshake_detour and the order of one opening. Openings go one at a time: the
@@ -71,7 +83,13 @@ type handshakeDetourLx struct {
 	// narrowUntil is the memory of a narrow direct line (O14), zero without one.
 	narrowUntil time.Time
 	network     int // counts the network changes
-	now         func() time.Time
+	// unverified counts the openings of the series that ended by O16, and
+	// unverifiedSince is when the first of them began.
+	unverified      int
+	unverifiedSince time.Time
+	now             func() time.Time
+	client          *transportHTTP.Client // of the endpoint, for O17
+	unrehearsed     bool                  // O17 is turned off (C8)
 }
 
 // remembered tells whether the direct line is known to be narrow, and on which
@@ -114,6 +132,7 @@ func (d *handshakeDetourLx) networkChanged() {
 	d.access.Lock()
 	wasNarrow := !d.narrowUntil.IsZero()
 	d.narrowUntil = time.Time{}
+	d.unverified = 0
 	d.network++
 	d.access.Unlock()
 	if wasNarrow {
@@ -179,12 +198,15 @@ func newHandshakeDetourLx(ctx context.Context, logger log.ContextLogger, tag str
 		headers:   headers,
 		guard:     lxsniffguard.FromContext(ctx).Node(tag),
 		now:       time.Now,
+
+		unrehearsed: options.HandshakeDetourWarmup != nil && !*options.HandshakeDetourWarmup,
 	}, nil
 }
 
 // quicDialerLx dials the UDP sockets of the endpoint. With handshake_detour a
-// socket takes over a connection whose handshake is done, so lx.sniff_guard
-// neither shapes nor judges it.
+// socket takes over a connection whose handshake is done. The handshake before it
+// on the same socket (O17) is for the network to see and may fail, so
+// lx.sniff_guard neither shapes nor judges the socket.
 func quicDialerLx(ctx context.Context, tag string, options option.MASQUEClientEndpointOptions, dialer N.Dialer, logger logger.Logger) N.Dialer {
 	if options.HandshakeDetour != "" {
 		return lxdatagram.UnguardedDialer(dialer, logger)
@@ -217,14 +239,27 @@ type detourOpeningLx struct {
 	conn    *movableConnLx // nil when no new connection was dialed
 	err     error          // F1
 	narrow  bool           // for a narrow line (O13)
+	ipv6    bool           // the temporary tunnel is dialed to a server on IPv6
 	network int
+	begun   time.Time
 }
 
 // open is one opening (section 4). The tunnel client closes the connections of
 // the HTTP client after an error, the main connection among them (F4).
 func (d *handshakeDetourLx) open(ctx context.Context, open func(ctx context.Context) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
-	opening := &detourOpeningLx{}
+	opening := &detourOpeningLx{begun: d.now()}
 	opening.narrow, opening.network = d.remembered()
+	if rest := d.seriesRest(); rest > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, rest)
+		defer cancel()
+	}
+	reopened := false
+	defer func() {
+		if !reopened {
+			d.endSeries()
+		}
+	}()
 	ctx, opening.cancel = context.WithCancelCause(ctx)
 	defer opening.cancel(nil)
 	ctx = context.WithValue(ctx, detourOpeningKeyLx{}, opening)
@@ -240,6 +275,7 @@ func (d *handshakeDetourLx) open(ctx context.Context, open func(ctx context.Cont
 	}
 	moved, err := d.move(ctx, opening, stream)
 	if err != nil {
+		reopened = err == masque.ErrReopenLx
 		conn.unbind()
 		stream.Close()
 		return nil, err
@@ -289,8 +325,15 @@ func (d *handshakeDetourLx) DialContext(ctx context.Context, network string, des
 	}
 	conn, err := d.dialCarried(ctx, opening, destination)
 	if err != nil {
-		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		// A socket with the deadline of the context may end a moment before the
+		// context itself does.
+		deadline, limited := ctx.Deadline()
+		cause := context.Cause(ctx)
+		if errors.Is(cause, context.DeadlineExceeded) || cause == nil && limited && !time.Now().Before(deadline) {
 			err = E.New("the temporary tunnel did not open in time")
+		}
+		if opening.ipv6 && !isForeignServer(err) && !errors.Is(err, transportHTTP.ErrRegistrationRefusedLx) {
+			err = E.New(err, needsIPv6Lx)
 		}
 		opening.err = d.carrierError(err)
 		return nil, opening.err
@@ -306,20 +349,24 @@ func (d *handshakeDetourLx) DialContext(ctx context.Context, network string, des
 
 // dialCarried is O1–O3.
 func (d *handshakeDetourLx) dialCarried(ctx context.Context, opening *detourOpeningLx, destination M.Socksaddr) (*movableConnLx, error) {
+	server, err := d.resolve(ctx, destination)
+	if err != nil {
+		return nil, err
+	}
 	var local netip.Addr
 	for _, prefix := range d.options.Address {
-		if prefix.Addr().Is4() {
+		if prefix.Addr().Is4() == server.Addr().Is4() {
 			local = prefix.Addr()
 			break
 		}
 	}
 	if !local.IsValid() {
-		return nil, E.New("the tunnel has no IPv4 address")
+		if server.Addr().Is4() {
+			return nil, E.New("the tunnel has no IPv4 address")
+		}
+		return nil, E.New("the tunnel has no IPv6 address for the server ", server.Addr())
 	}
-	server, err := d.resolve(ctx, destination)
-	if err != nil {
-		return nil, err
-	}
+	opening.ipv6 = server.Addr().Is6()
 	var tries atomic.Int32
 	for {
 		var conn *movableConnLx
@@ -327,13 +374,17 @@ func (d *handshakeDetourLx) dialCarried(ctx context.Context, opening *detourOpen
 		if err == nil {
 			return conn, nil
 		}
-		if ctx.Err() != nil || !strings.Contains(err.Error(), foreignServerError) {
+		if ctx.Err() != nil || !isForeignServer(err) {
 			return nil, err
 		}
-		if tries.Load() >= carrierTriesLx {
-			return nil, E.Cause(err, "the server that answered is not WARP, ", carrierTriesLx, " tries")
+		if count := tries.Load(); count >= foreignTriesLx {
+			return nil, E.Cause(err, "the server that answered is not WARP, ", count, " tries")
 		}
 	}
+}
+
+func isForeignServer(err error) bool {
+	return strings.Contains(err.Error(), foreignServerError)
 }
 
 // guardCarrier is O15: lx.sniff_guard gives the ClientHello of the temporary
@@ -342,8 +393,14 @@ func (d *handshakeDetourLx) dialCarried(ctx context.Context, opening *detourOpen
 // ended by us: no outcome of the path. An opening that ran out of time is one:
 // a jump server may swallow the ClientHello it does not like and say nothing.
 func (d *handshakeDetourLx) guardCarrier(tries *atomic.Int32, isCut func() bool) func(ctx context.Context, do func(ctx context.Context) error) error {
+	again := func(err error) bool {
+		if isForeignServer(err) {
+			return tries.Load() < foreignTriesLx
+		}
+		return tries.Load() < carrierTriesLx
+	}
 	return func(ctx context.Context, do func(ctx context.Context) error) error {
-		return d.guard.DialSeries(ctx, carrierTriesLx-int(tries.Load()), func(ctx context.Context) error {
+		return d.guard.DialSeries(ctx, again, func(ctx context.Context) error {
 			tries.Add(1)
 			err := do(ctx)
 			if err != nil && isCut() {
@@ -354,31 +411,43 @@ func (d *handshakeDetourLx) guardCarrier(tries *atomic.Int32, isCut func() bool)
 	}
 }
 
-// resolve is C4: the endpoint looks the name up itself, to IPv4 alone; the
-// helper and the direct line get the same address.
+// resolve is C4: the endpoint looks the name up itself, to IPv6 only when
+// DNS has answered that there is no IPv4 address; the helper and the direct line get the same address.
 func (d *handshakeDetourLx) resolve(ctx context.Context, destination M.Socksaddr) (netip.AddrPort, error) {
 	destination = destination.Unwrap()
-	if destination.IsIPv4() {
-		return destination.AddrPort(), nil
-	}
 	if !destination.IsDomain() {
-		return netip.AddrPort{}, E.New("not an IPv4 server: ", destination)
+		return destination.AddrPort(), nil
 	}
 	queryOptions, err := dialer.NewDNSQueryOptions(d.ctx, d.options.DomainResolver, true)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	queryOptions.Strategy = C.DomainStrategyIPv4Only
-	addresses, err := service.FromContext[adapter.DNSRouter](d.ctx).Lookup(log.ContextWithOverrideLevel(ctx, log.LevelDebug), destination.Fqdn, queryOptions)
-	if err != nil {
-		return netip.AddrPort{}, E.Cause(err, "resolve the server")
-	}
-	for _, address := range addresses {
-		if address = address.Unmap(); address.Is4() {
-			return netip.AddrPortFrom(address, destination.Port), nil
+	lookup := func(strategy C.DomainStrategy) (netip.AddrPort, error) {
+		queryOptions.Strategy = strategy
+		addresses, lookupErr := service.FromContext[adapter.DNSRouter](d.ctx).Lookup(log.ContextWithOverrideLevel(ctx, log.LevelDebug), destination.Fqdn, queryOptions)
+		if lookupErr != nil {
+			return netip.AddrPort{}, E.Cause(lookupErr, "resolve the server")
 		}
+		for _, address := range addresses {
+			if address = address.Unmap(); address.Is4() == (strategy == C.DomainStrategyIPv4Only) {
+				return netip.AddrPortFrom(address, destination.Port), nil
+			}
+		}
+		return netip.AddrPort{}, dns.ErrEmptyResultLx
 	}
-	return netip.AddrPort{}, E.New("the server has no IPv4 address: ", destination.Fqdn)
+	server, err := lookup(C.DomainStrategyIPv4Only)
+	if isNoAddress(err) {
+		server, err = lookup(C.DomainStrategyIPv6Only)
+	}
+	if isNoAddress(err) {
+		return netip.AddrPort{}, E.New("the server has no IPv4 or IPv6 address: ", destination.Fqdn)
+	}
+	return server, err
+}
+
+// isNoAddress tells an answer of DNS without addresses from a lookup that failed.
+func isNoAddress(err error) bool {
+	return errors.Is(err, dns.ErrEmptyResultLx) || errors.Is(err, dns.RcodeNameError)
 }
 
 // openCarrier opens the temporary tunnel (M4) with a client of its own, which
@@ -387,12 +456,27 @@ func (d *handshakeDetourLx) resolve(ctx context.Context, destination M.Socksaddr
 func (d *handshakeDetourLx) openCarrier(ctx context.Context, opening *detourOpeningLx, tries *atomic.Int32, server netip.AddrPort, local netip.Addr) (*movableConnLx, error) {
 	tlsOptions := common.PtrValueOrDefault(d.options.TLS)
 	tlsOptions.ALPN = nil // the config may name HTTP/3 there
-	helperDialer := dialer.NewSessionDialerLx(dialer.NewDetour(d.outbounds, d.helper, true))
+	authority := d.authority
+	if d.options.ServerIsDomain() {
+		// The client gets the address, so the defaults the main one takes from the
+		// name of the server are set here.
+		if authority == "" {
+			authority = badhttp.FormatHostPort(cmp.Or(tlsOptions.ServerName, d.options.Server), server.Port(), 443)
+		}
+		if tlsOptions.ServerName == "" {
+			tlsOptions.ServerName = d.options.Server
+		}
+	}
+	detourDialer, err := dialer.NewDetour(d.outbounds, option.OutboundReference{Tag: d.helper}, true)
+	if err != nil {
+		return nil, err
+	}
+	helperDialer := dialer.NewSessionDialerLx(detourDialer)
 	httpClient, err := transportHTTP.NewClientWithTLS(d.ctx, logger.NOP(), helperDialer, option.ServerOptions{
 		Server:     server.Addr().String(),
 		ServerPort: server.Port(),
 	}, tlsOptions, d.options.DomainResolver, transportHTTP.ClientOptions{
-		Authority:              d.authority,
+		Authority:              authority,
 		Username:               d.options.Username,
 		Password:               d.options.Password,
 		Headers:                d.headers,
@@ -417,7 +501,7 @@ func (d *handshakeDetourLx) openCarrier(ctx context.Context, opening *detourOpen
 		Protocol:             d.options.Protocol,
 		Path:                 d.options.Path,
 		HTTP2ConnectMode:     d.options.HTTP2ConnectMode,
-		OmitCapsuleContextID: d.options.CapsuleIncludeContextID != nil && !*d.options.CapsuleIncludeContextID,
+		OmitCapsuleContextID: d.options.DisableCapsuleContextID,
 		Address:              d.options.Address,
 		Handler:              conn,
 		LX: masque.ClientLXOptions{SniffGuardDial: d.guardCarrier(tries, isCut.Load), AroundOpen: func(ctx context.Context, open func(ctx context.Context) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
@@ -450,9 +534,10 @@ func (d *handshakeDetourLx) openCarrier(ctx context.Context, opening *detourOpen
 	return conn, nil
 }
 
-// move is O5–O9.
+// move is O5–O9, O16 and O17.
 func (d *handshakeDetourLx) move(ctx context.Context, opening *detourOpeningLx, stream io.ReadWriteCloser) (io.ReadWriteCloser, error) {
 	conn := opening.conn
+	conn.noteReply()
 	datagrams, isDatagrams := stream.(transportHTTP.DatagramStream)
 	if !isDatagrams {
 		return nil, E.New("handshake through ", d.helper, ": not an HTTP/3 tunnel")
@@ -473,13 +558,33 @@ func (d *handshakeDetourLx) move(ctx context.Context, opening *detourOpeningLx, 
 	defer cancel()
 	line, err := d.direct.DialContext(moveCtx, N.NetworkUDP, M.SocksaddrFromNetIP(conn.server))
 	if err == nil {
+		if !d.unrehearsed {
+			line = d.rehearse(moveCtx, line)
+		}
+		wide := conn.wide
 		conn.bind(line)
+		if wide && !conn.wide {
+			d.logger.Debug("the large packet of WARP was acknowledged before the move, TCP over IPv6 keeps small segments")
+		}
 		var answered bool
 		answered, err = question.ask(moveCtx, conn, datagrams)
+		if err == errSilentMoveLx {
+			if d.reopenUnverified(opening) {
+				d.logger.Info(silentMoveLx)
+				return nil, masque.ErrReopenLx
+			}
+			return nil, E.New("move to the direct line: the server went silent after the first answer")
+		}
 		if answered {
 			conn.settle()
 			d.logger.Info("moved to the direct line, ", line.LocalAddr(), " -> ", conn.server)
-			if conn.wide {
+			defer conn.watch.Store(nil)
+			var checked bool
+			checked, err = d.proveAddress(ctx, opening, datagrams, question)
+			if err != nil {
+				return nil, err
+			}
+			if conn.wide && checked {
 				err = d.checkLine(ctx, opening, datagrams, question)
 				if err != nil {
 					return nil, err
@@ -529,21 +634,23 @@ func (c *movableConnLx) waitLarge(ctx context.Context, timeout time.Duration) bo
 	defer timer.Stop()
 	select {
 	case <-c.large:
-		return true
 	case <-timer.C:
 	case <-ctx.Done():
 	case <-c.closed:
 	}
-	return false
+	return isClosedLx(c.large)
 }
 
 // ask repeats the question until its answer, for the time of ctx, from one
 // socket: a new local port is a new address for the server (O8). The answer
 // counts when the last datagram before it that could hold one came to the
 // direct line (O7); otherwise the next question decides. An error is the end of
-// the connection.
+// the connection, or errSilentMoveLx.
 func (q *pathQuestionLx) ask(ctx context.Context, conn *movableConnLx, stream transportHTTP.DatagramStream) (answered bool, err error) {
 	for ctx.Err() == nil {
+		if q.local.Addr().Is6() && conn.watch.Load().wentSilent(conn.boundAt) {
+			return false, errSilentMoveLx
+		}
 		err = stream.SendDatagram(q.datagram)
 		if errors.Is(err, transportHTTP.ErrDatagramUnsupported) || err != nil && isClosedLx(conn.closed) {
 			return false, err // a read below does not see the end of the connection

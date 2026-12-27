@@ -65,13 +65,13 @@ or `"type": "chain"` fails the load with an error that names the reason. The `lx
 the exception: a build without their tag ignores them with a warning.
 
 The `with_lx_idle_suspend` tag goes only into the mobile AAR (`make -f Makefile.lx lx-libbox`), not into
-the desktop `LX_TAGS`. It suspends idle WireGuard/AmneziaWG endpoints and frees their receive
-buffers. The `lx.wg.idle` keys and what a desktop
+the desktop `LX_TAGS`. It suspends idle WireGuard/AmneziaWG endpoints: their sockets are closed and
+their timers stop. The `lx.wg.idle` keys and what a desktop
 binary does with them are in [lx-block.md](lx-block.md#lxwg--wireguard--amneziawg-endpoints); the
 energy model and the recommended mobile configuration are in [lx-energy.md](lx-energy.md).
 
 Upstream's `on_demand` key (1.15) on a WireGuard endpoint combines with `lx.wg`: such an endpoint
-sleeps as soon as nothing in the routing tree references it, the others by the `lx.wg` windows. The
+sleeps as soon as nothing in the routing tree references it and no live connection runs through it, the others by the `lx.wg` windows. The
 endpoint state (`asleep`, switched off by hand) is one for both mechanisms.
 
 The `stack` key of a `tun` inbound is deprecated upstream and prints a warning. The 1.15 line has no
@@ -170,7 +170,7 @@ with `protocol_version` 3.x. It needs the `with_awg` build tag.
 | `s1`, `s2` | `0` | junk before the INIT and RESPONSE handshake messages |
 | `s3`, `s4` | `0` | AWG 2.0: junk before the cookie reply and before every data packet; with `s4` the default `mtu` is 1280, not 1408 |
 | `h1`–`h4` | `1`–`4`, as in WireGuard | magic headers of the four message types: a number or a non-overlapping `"min-max"` range |
-| `i1`–`i5` | `""` | decoys before the handshake in tag format: `<b 0x…>`, `<r N>`, `<t>`, `<rc N>`, `<rd N>` |
+| `i1`–`i5` | `""` | decoys before the handshake in tag format: `<b 0x…>`, `<r N>`, `<t>`, `<c>`, `<rc N>`, `<rd N>` |
 | `id`, `ip`, `ib` | `""` | sugar instead of a hand-written `i1`: a `quic`, `dns`, `stun` or `sip` decoy with domain `id` and browser `ib` |
 | `header_protection_key` | — | AWG 3.x: the header encryption key, set by the server; with it `s1`–`s4` are at least 12 |
 | `content_padding_addition` | — | AWG 3.x: extra padding inside data packets, a number or `"min-max"` |
@@ -190,7 +190,7 @@ with `protocol_version` 3.x. It needs the `with_awg` build tag.
   "h3": "2124774725-2141151992", "h4": "2144594503-2146278491",
   "id": "www.google.com", "ip": "quic", "ib": "chrome",
   "peers": [{ "address": "server.example.com", "port": 51821,
-    "public_key": "<server-public-key-base64>", "allowed_ips": ["0.0.0.0/0", "::/0"] }]
+    "public_key": "<server-public-key-base64>" }]
 }
 ```
 
@@ -292,6 +292,7 @@ The core has no `masque` outbound: a config with `"type": "masque"` does not loa
 | `private_key` | — | The WARP registration key, base64 of a DER EC key. At load time the core issues a self-signed client certificate from it |
 | `public_key` | — | The WARP server key, base64 of a DER PKIX key: the server is authenticated by it, not by the name in the certificate |
 | `handshake_detour` | the tunnel is opened directly | The tag of the node through which the tunnel is opened; the traffic then goes directly, and the exit country is that node's. With the profile only ([how it works and what it asks for](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
+| `handshake_detour_warmup` | `true` | A full handshake with WARP on the direct line before the connection of `handshake_detour` moves there: without it some networks cut the connection. `false` turns it off ([why](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
 
 With the profile, `private_key`, `public_key` and the upstream `address` are required: WARP assigns the addresses at
 registration and does not send them. `private_key` or `public_key` without the profile is an error.
@@ -314,7 +315,7 @@ The profile fills in what is not set explicitly; a key written in the config win
 | Upstream key | Profile value |
 |---|---|
 | `protocol` | `cf-connect-ip` |
-| `capsule_include_context_id` | `false` |
+| `disable_capsule_context_id` | `true`; `false` in the config does not cancel it |
 | `http2_connect_mode` | `plain` |
 | `mtu` | `1300`: the first QUIC packet of Chrome needs it over IPv6, and WARP drops split IPv6 packets ([details](masque-explained.md#46-over-ipv6-a-packet-must-pass-through-warp-whole)) |
 | `keep_alive_period` | `30s`; on h3 the actual period is at most 15 s, half of the QUIC idle timeout (30 s if `idle_timeout` is not set) |
@@ -632,9 +633,7 @@ without empty sub-blocks.
 | `wg.idle.lazy_build` | `false` | build the device on first connection, not at start |
 | `wg.idle.build_max` | `0` | at most N built devices at once; `0` — no cap |
 | `wg.idle.build_overflow` | `wait` | at the cap: `wait` — wait, `build` — build past the cap |
-| `wg.buffers.read_datagram_count` | `128` | deprecated, 1–128; does nothing on the 1.15 line, a warning is printed |
-| `wg.buffers.send_by_mtu` | `false` | `false` — upstream's algorithm (shared slab, copy into a small buffer); `true` — a single packet is read straight into a buffer sized by the MTU |
-| `wg.buffers.receive_copy` | `memory` | `auto` \| `memory` \| `speed`: copy a received message into a small buffer (`auto` as upstream — darwin/ios only; `memory` — everywhere; `speed` — never) |
+| `wg.buffers` | — | deprecated: the keys are accepted and do nothing, a warning is logged |
 | `wg.connected_socket` | `false` | connect the tunnel socket to the server address; Linux and Android |
 | `masque.idle_timeout` | off | the idle time after which the tunnels of all `masque-client` endpoints go to sleep |
 | `masque.receive_queue` | `0` — as upstream | 0–1024, `512` is recommended: how many packets received over HTTP/3 each `masque-client` tunnel may keep; faster downloads through `tun` for up to 0.7 MB per loaded tunnel |
@@ -705,7 +704,7 @@ without a name, to the outbound. The recommended form is `"lx": {"fast_fail": tr
 { "type": "tailscale", "tag": "ts", "disable_taildrop": true }
 ```
 
-With `true` the node accepts no files: the sender gets a 403 `Taildrop is disabled on this node`. Sending from the node is refused as well, and the status reports `canShareFiles = false`. Files received earlier stay on disk in `taildrop_directory`, but the core does not read the folder: they cannot be listed, opened or deleted through the API until the key is removed. Other devices on the tailnet still see the node as a target: that is set by the Tailscale admin console, not by the node.
+With `true` the node accepts no files: the sender gets a 404. Sending from the node is refused as well, and the status reports `canShareFiles = false`. Files received earlier stay on disk in `taildrop_directory`, but the core does not read the folder: they cannot be listed, opened or deleted through the API until the key is removed. Other devices on the tailnet still see the node as a target: that is set by the Tailscale admin console, not by the node.
 
 ---
 

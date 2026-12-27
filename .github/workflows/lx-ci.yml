@@ -47,7 +47,8 @@ env:
   # Each gates one package carrying client AND server behind the same tag upstream.
   # with_tailscale: desktop + router binaries since 2026-09-04 (owner decision); the
   # Android AAR carries it too since 2026-09-14 (Makefile.lx LX_FFI_TAGS_ADD over ffi.json, + ts_omit_*).
-  BASE_TAGS: with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_ikev2,with_tailscale
+  # with_netbird: every build since 2026-12-25 (owner decision).
+  BASE_TAGS: with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_ikev2,with_tailscale,with_netbird
 
 jobs:
   # ---- Cheap (runs on every push / PR) -------------------------------------
@@ -326,13 +327,14 @@ jobs:
       # matters here — it keeps the pending connection queued on EMFILE, which
       # is what made the loop spin on the lex router (2026-12-01); darwin drops
       # it. SPEC 173: the log lines of the rp_filter save and restore around
-      # auto-redirect. Only the lx tests run: the upstream suite of the fork is
-      # not ours to gate.
-      - name: go test (sing-tun fork, SPEC 040 accept loop, SPEC 173 rp_filter log, race)
+      # auto-redirect. SPEC 205: the end of the zero window probes of the go
+      # stack. Only the lx tests run: the upstream suite of the fork is not ours
+      # to gate.
+      - name: go test (sing-tun fork, SPEC 040 accept loop, SPEC 173 rp_filter log, SPEC 205 window probes, race)
         working-directory: submodules/sing-tun
         run: |
           set -o pipefail
-          go test -race -count=1 -v -run 'TestSystemAcceptLoop|TestRPFilterLog' . 2>&1 | tee "$RUNNER_TEMP/run.log"
+          go test -race -count=1 -v -run 'TestSystemAcceptLoop|TestRPFilterLog|TestGoPersist' . 2>&1 | tee "$RUNNER_TEMP/run.log"
           if grep -q 'no tests to run' "$RUNNER_TEMP/run.log"; then exit 1; fi
 
       # SPEC 186: the idle limit of a half-closed spliced connection of the go
@@ -352,26 +354,19 @@ jobs:
             exit 1
           fi
 
-      # The wireguard-go fork is a module of its own too. Its device package
-      # carries the AWG classifier and the hybrid (post-quantum) handshake
-      # recognition that Tailscale between two nodes depends on; a regression
-      # there drops handshakes silently. The whole package runs: it is our
-      # fork, and the suite takes seconds.
-      # conn carries the lx patches of the bind: SPEC 026, 069, 160.
-      - name: go test (wireguard-go fork, device and conn, race)
-        working-directory: submodules/wireguard-go
-        run: go test -race -count=1 -v ./device/ ./conn/
+      # The sing-wireguard fork is a module of its own too. The whole package
+      # runs: our seams sit in the handshake and in the timers, and the suite
+      # takes seconds. AmneziaWG is tested in transport/wireguard, against the
+      # wireguard-go fork, which no build carries any more.
+      - name: go test (sing-wireguard fork, race)
+        working-directory: submodules/sing-wireguard
+        run: go test -race -count=1 -v ./...
 
-      # The sing-quic fork is a module of its own as well. SPEC 193, issue #97:
-      # the hysteria2, tuic and hysteria clients must hand received datagrams to
-      # the session queue in QUIC receive order, and a full queue must drop
-      # without holding up another session. Only the lx tests run.
-      - name: go test (sing-quic fork, SPEC 193 datagram order, race)
-        working-directory: submodules/sing-quic
-        run: |
-          set -o pipefail
-          go test -race -count=1 -v -run 'TestClientReceive' ./hysteria2/ ./tuic/ ./hysteria/ 2>&1 | tee "$RUNNER_TEMP/run.log"
-          if grep -q 'no tests to run' "$RUNNER_TEMP/run.log"; then exit 1; fi
+      # The sing-tailscale fork: path, health, login, the hook on a received
+      # file. The whole module runs, for the same reason.
+      - name: go test (sing-tailscale fork, race)
+        working-directory: submodules/sing-tailscale
+        run: go test -race -count=1 ./...
 
       # The utls fork: the Chrome 155 fingerprint and the release of the handshake
       # state after it completes. Only the lx tests run.
@@ -417,6 +412,52 @@ jobs:
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
             ./lxd/ ./cmd/sing-box/
+      # SPEC 208: the real commands on a clean machine, each started from Git
+      # Bash: there Windows gives new files to the account, while from
+      # PowerShell and cmd they go to Administrators.
+      - name: Build the core for the service check
+        run: |
+          go build -ldflags "-checklinkname=0" -o "$RUNNER_TEMP/core/sing-box.exe" \
+            -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
+            ./cmd/sing-box/
+      - name: lxd --service on the runner (owners, start, second install)
+        shell: pwsh
+        run: |
+          $core = "$env:RUNNER_TEMP\core\sing-box.exe"
+          $root = "$env:ProgramData\sing-box-lxd"
+          function Lxd {
+            $text = & "$env:ProgramFiles\Git\bin\bash.exe" -c '"$0" "$@"' $core lxd @args 2>&1 | Out-String
+            Write-Host "== lxd $args (exit $LASTEXITCODE)`n$text"
+            if ($LASTEXITCODE -ne 0) { throw "lxd $args failed" }
+            $text
+          }
+          function Check-Owners($when) {
+            $bad = @(Get-Item $root) + @(Get-ChildItem $root -Recurse -Force) | ForEach-Object {
+              $owner = (Get-Acl -LiteralPath $_.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+              Write-Host "$when $owner $($_.FullName)"
+              if ($owner -notin 'S-1-5-32-544', 'S-1-5-18') { $_.FullName }
+            }
+            if ($bad) { throw "${when}: not owned by Administrators or SYSTEM: $bad" }
+          }
+          Lxd '--service=copy' | Out-Null
+          if (-not (Test-Path "$root\logs")) { throw 'no logs folder' }
+          Check-Owners 'after copy:'
+          Lxd '--service=uninstall' '--purge' | Out-Null
+          # install returns 0 only when the service runs.
+          Lxd '--service=install' | Out-Null
+          Check-Owners 'after install:'
+          $again = Lxd '--service=install'
+          if ($again -match 'took ownership|rotate the admin secret') { throw 'the second install found foreign owners' }
+          if ((Get-Service sing-box-lxd).Status -ne 'Running') { throw 'the service does not run' }
+          if (-not (Test-Path "$root\logs\lxd.log")) { throw 'the service wrote no log' }
+          Lxd '--service=uninstall' '--purge' | Out-Null
+      # SPEC 069: which errors of a listen mean "no IPv6 on the adapter".
+      - name: go test (sing-wireguard fork, address families)
+        working-directory: submodules/sing-wireguard
+        run: |
+          go test -count=1 -v -run 'TestFamilyUnavailable' ./udp/ > "$RUNNER_TEMP/run.log" 2>&1 || { cat "$RUNNER_TEMP/run.log"; exit 1; }
+          cat "$RUNNER_TEMP/run.log"
+          grep -q -- '--- PASS: TestFamilyUnavailable' "$RUNNER_TEMP/run.log"
 
   build-check:
     name: build-check (native build + check + negative)

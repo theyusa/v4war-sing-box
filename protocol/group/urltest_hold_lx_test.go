@@ -302,7 +302,9 @@ func testHold_H7_newHeldSilentEscalates(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSelected(t, g, N.NetworkTCP, a)
-	c.setErr(context.DeadlineExceeded) // c's history is old: it died since
+	// c's history is old: it died since. It fails after a while, not at once: the
+	// probe of H7 runs beside the test, which looks at the choice of c first.
+	c.silent.Store(int64(50 * time.Millisecond))
 	for i := 0; i < penaltyBad; i++ {
 		g.penaltyAddAt("a", time.Now())
 	}
@@ -405,7 +407,7 @@ func testHold_udpHeldSeparately(t *testing.T) {
 // field.
 func TestHold_config(t *testing.T) {
 	_, err := NewURLTest(context.Background(), nil, logger.NOP(), "g", option.URLTestOutboundOptions{
-		Outbounds: []string{"a"},
+		Outbounds: []option.OutboundReference{{Tag: "a"}},
 		Tolerance: &option.URLTestTolerance{Never: true},
 		Balancer:  &option.URLTestBalancerOptions{Pool: 2},
 	})
@@ -414,7 +416,7 @@ func TestHold_config(t *testing.T) {
 	}
 
 	outbound, err := NewURLTest(context.Background(), nil, logger.NOP(), "g", option.URLTestOutboundOptions{
-		Outbounds: []string{"a"},
+		Outbounds: []option.OutboundReference{{Tag: "a"}},
 		Tolerance: &option.URLTestTolerance{Never: true},
 	})
 	if err != nil {
@@ -429,7 +431,7 @@ func TestHold_config(t *testing.T) {
 	}
 
 	outbound, err = NewURLTest(context.Background(), nil, logger.NOP(), "g", option.URLTestOutboundOptions{
-		Outbounds: []string{"a"},
+		Outbounds: []option.OutboundReference{{Tag: "a"}},
 		Tolerance: &option.URLTestTolerance{Value: 100},
 	})
 	if err != nil {

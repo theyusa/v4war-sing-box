@@ -19,6 +19,10 @@ Authors of clients: [moving a client from 1.14 to 1.15](#moving-a-client-from-11
   - [The API and the AAR](#the-api-and-the-aar)
   - [Building the core](#building-the-core)
 - [What changed between the 1.15 pre-releases](#what-changed-between-the-115-pre-releases)
+  - [`v1.15.0-lx.1-rc.14` after rc.13](#v1150-lx1-rc14-after-rc13)
+  - [`v1.15.0-lx.1-rc.13` after rc.12](#v1150-lx1-rc13-after-rc12)
+  - [`v1.15.0-lx.1-rc.12` after rc.11](#v1150-lx1-rc12-after-rc11)
+  - [`v1.15.0-lx.1-rc.11` after rc.10](#v1150-lx1-rc11-after-rc10)
   - [`v1.15.0-lx.1-rc.10` after rc.9](#v1150-lx1-rc10-after-rc9)
 
 ## First-party consumers
@@ -31,7 +35,7 @@ Authors of clients: [moving a client from 1.14 to 1.15](#moving-a-client-from-11
 
 ## Projects built on sing-box-lx
 
-Independent projects that ship, embed or build on this core. They are not maintained here; the list reflects their public repositories as of 2026-12-20.
+Independent projects that ship, embed or build on this core. They are not maintained here; the list reflects their public repositories as of 2026-12-26.
 
 ### Clients and apps
 
@@ -65,6 +69,24 @@ Independent projects that ship, embed or build on this core. They are not mainta
 | [Aurora VPN](https://github.com/JustRin/aurora-vpn) | Windows client with sing-box and Xray engines | recognises the sing-box-lx core by its `-lx` version and enables AmneziaWG servers only on it |
 | [KVT](https://github.com/kostiashkaaa/KVT-client) | Windows client with split routing | bundles a pinned sing-box-lx release as a separate binary for AmneziaWG servers |
 | [meshbox](https://github.com/Petrenko-Daniil/meshbox) | client and server engine of MeshVPN, pre-alpha | embeds pinned sing-box-lx sources with its own patch series on top |
+| [Chameleon](https://github.com/Rabkaps/Chameleon) | client for Android and desktop (Compose Multiplatform) | its Android build takes `libbox` from a pinned sing-box-lx release and checks the SHA-256 |
+| [NekoPro](https://github.com/MoonlitNeko/NekoProForAndroid) | Android client of the NekoBox line, based on OwnBox | builds its core from the sources of a pinned sing-box-lx tag; on the 1.15 line |
+| [ZHub](https://github.com/othoryel/zhub) | Zapret 2, VPN and a Telegram proxy in one app for Windows and Linux | sing-box-lx is its VPN engine; the app downloads it from the releases of this repository |
+| [FoxTunnel](https://github.com/Floorys/FoxTunnel) | Firefox extension with a local helper for Windows | the helper downloads a pinned sing-box-lx release, checks the SHA-256 and runs it |
+| 3vpn ([Android](https://github.com/sobhan-oliaei/3vpn-android-app), [Windows](https://github.com/sobhan-oliaei/3vpn-windows-app)) | subscription clients with a Persian interface | ship their own reduced builds of sing-box-lx |
+| [Arrow VPN](https://github.com/arrow-systems-org/arrow-vpn-windows) | Windows client for its own and third-party subscriptions | sing-box-lx is its engine |
+| RedShift ([Android](https://github.com/mindwork73/Redshift), [Windows](https://github.com/mindwork73/Redshift-Desktop)) | clients of the RedPill Cloud service | run sing-box-lx inside the app process: through JNI on Android, as a Go module from a pinned tag on Windows |
+| [Lampa Desktop](https://github.com/VerentiX/Lampa-Desktop) | Windows client of Lampa VPN | ships its own build of a pinned sing-box-lx tag with a patch on top |
+| [Fetu](https://github.com/0xccbox/fetu) | VPN client for Android, Android TV, Windows, Linux and macOS | pins a sing-box-lx release and checks the SHA-256 |
+| [Native](https://github.com/obuqwe/native-tunnel) | menu bar client for macOS (Swift) | builds its only core from the `lx` branch |
+| [sing-box-win](https://github.com/cyannuk/sing-box-win) | tray client for Windows | embeds the core as a Go module through `replace` on a release tag, together with the sing-box-lx submodule forks |
+| [NurVPN](https://github.com/javoxir5543/NurVPN) | Android client | ships its own rebuild of the sing-box-lx `libbox` |
+| [Amnezia MT](https://github.com/Skeltx/Amnezia-MT) | Android client for AmneziaWG with several tunnels at once | its routing engine is its own `libbox` build from a pinned sing-box-lx tag |
+| [Cyber6](https://github.com/6ixbidev/Cyber6-Android) | Android client for V2Ray, WireGuard and MASQUE | uses `libbox` built from a sing-box-lx tag as one of its cores |
+| [LxPilot](https://github.com/chaospersei/lxpilot) | native macOS client made for sing-box-lx (SwiftUI) | downloads the core from the releases of this repository and checks it against `SHA256SUMS` |
+| [Waarp](https://github.com/INNVoices/waarp) | per-app routing for Windows and Android | its Android `libbox` is its own build of a pinned sing-box-lx version |
+| [OmniVPN](https://github.com/Betalgezia/OmniVPN) | Android client | uses `libbox` from a pinned sing-box-lx release |
+| [Vector](https://github.com/dp0sk/Vector) | native Linux client with interchangeable engines | ships a pinned sing-box-lx release next to sing-box and Xray |
 
 ### Router scripts
 
@@ -76,7 +98,7 @@ Independent projects that ship, embed or build on this core. They are not mainta
 | [mawg](https://github.com/MarkinAlexander/mawg) | WireGuard / AmneziaWG manager for Keenetic / Netcraze and OpenWrt | installs sing-box-lx from its panel as the engine for proxy nodes |
 | [cheburnet](https://github.com/ph4n70m1984/cheburnet) | transparent proxy and routing daemon | offers sing-box-lx as a core in its installer and builds packages from a release tag |
 | [singA](https://github.com/infinjest/singA) | transparent proxy gateway for OpenWrt with a web GUI | sing-box-lx is its core; the installer takes the latest release |
-| [Forkop](https://github.com/ushan0v/forkop) | rule-based traffic routing for OpenWrt | its core, [sing-box-forkop](https://github.com/ushan0v/sing-box-forkop), carries the TrustTunnel implementation from this repository — 19 of its 26 TrustTunnel files are byte-identical to the ones here — without naming the source |
+| [Forkop](https://github.com/ushan0v/forkop) | rule-based traffic routing for OpenWrt | its core, [sing-box-forkop](https://github.com/ushan0v/sing-box-forkop), takes [TrustTunnel](https://github.com/ushan0v/sing-box-forkop/commit/9bde9d40d), a part of the AmneziaWG work and a number of fixes from sing-box-lx and names it as the origin in its commit messages |
 | [RouterBox](https://github.com/nekl3103/RouterBox) | OpenWrt client with a LuCI panel | sing-box-lx is its core |
 | [xkeen-ik](https://github.com/icomium/xkeen-ik) | web panel for Keenetic that installs SKeen with sing-box-lx | downloads the sing-box-lx release for the router's architecture and checks its SHA-256 and `with_xhttp` |
 | [Ruter v2](https://github.com/GennadyVyazmin/ruter-v2) | VPN gateway on Debian | downloads a pinned sing-box-lx archive and checks its SHA-256 |
@@ -110,7 +132,7 @@ Shipping this core and not listed? Open an issue with a link to the place where 
 
 For authors of config generators and of code that calls the core's API. The 1.15 line ships as the pre-releases `v1.15.0-lx.1-rc.N`; the 1.14 line stays "Latest". The tables list only what a client that works with 1.14 has to change or will notice.
 
-`GetVersion` tells the lines apart: `apiVersion` is `4` on 1.14 and `6` on 1.15.
+`GetVersion` tells the lines apart: `apiVersion` is `4` on 1.14 and `7` on 1.15 (`6` up to rc.11).
 
 ### The config does not load
 
@@ -122,7 +144,7 @@ For authors of config generators and of code that calls the core's API. The 1.15
 | `"tailscale"` in `sniffer` of a `sniff` action | `unknown sniffer: tailscale` | `tailscale-disco`: [sniffers](lx-sniff.md#the-core-recognises-vpn-tunnels-and-calls) |
 | `fragment: true` and `record_fragment: true` in one `tls` block | `` `fragment` and `record_fragment` are mutually exclusive `` | keep one method, see the next table |
 
-**Options deprecated in 1.14 stop the `sing-box` binary.** Upstream removes them in 1.16. On 1.14 they give a warning; on 1.15 `sing-box run`, `check` and `lxd` log an error and exit unless the environment has `ENABLE_DEPRECATED_<NAME>=true`. `check` finds only a part of them: the rest is read at start. In the AAR they stay warnings in `GetDeprecatedNotes`, with `Impending` set. Replacements are in the [upstream migration guide](https://sing-box.sagernet.org/en/docs/migration/).
+**Options deprecated in 1.14 stop the `sing-box` binary.** Upstream removes them in 1.16. On 1.14 they give a warning; on 1.15 `sing-box run` and `check` log an error and exit unless the environment has `ENABLE_DEPRECATED_<NAME>=true`. `lxd` did the same up to rc.12; since rc.13 it only warns. `check` finds only a part of them: the rest is read at start. In the AAR they stay warnings in `GetDeprecatedNotes`, with `Impending` set. Replacements are in the [upstream migration guide](https://sing-box.sagernet.org/en/docs/migration/).
 
 | Option | `<NAME>` |
 |---|---|
@@ -147,8 +169,9 @@ For authors of config generators and of code that calls the core's API. The 1.15
 | `quic_session_receive_window` of a `naive` outbound | a deprecation warning | `connection_receive_window` |
 | `"protocol": "tailscale"` in a rule | loads and never matches | `tailscale-disco` |
 | `lx.fast_fail: true` checks tunnels by their settings | also turns on the IPv6 probe through the node and judges `direct`, `tailscale`, `socks` 4 and nodes that carry no UDP; IPv6 through a node not probed yet is refused | the probe is turned off by `"ipv6_probe": false` |
-| `lx.wg.buffers.send_by_mtu` is `true` by default | `false` by default; there is a new `receive_copy` | leave the keys out, or write the value you need: [`lx.wg`](lx-block.md#lxwg--wireguard--amneziawg-endpoints) |
-| `lx.wg.buffers.read_datagram_count` sets the read batch | does nothing, a deprecation warning | drop the key |
+| `lx.wg.buffers` sets the packet buffers of WireGuard | does nothing, a deprecation warning: a packet takes a buffer of its own size | remove the block |
+| `allowed_ips` of a `wireguard` peer | works, with a deprecation warning; upstream removes the key in 1.17.0 | remove it: without the key the first peer carries every address ([what to write instead](protocols-transports.md#the-key-allowed_ips-is-deprecated)) |
+| the variables `TS_FORCE_NOISE_443`, `TS_DEBUG_ALWAYS_USE_DERP` and other `TS_*` of the official Tailscale client | are not read | do not set them |
 | an `http` outbound speaks HTTP/1.1 and carries TCP only | with `tls` it offers HTTP/2 to the proxy first unless `path` or a `Host` header is set; it also takes UDP and asks the proxy for CONNECT-UDP | `version: 1` keeps HTTP/1.1; if the proxy cannot carry UDP, a `reject` rule for UDP before this node |
 
 ### The API and the AAR
@@ -170,11 +193,116 @@ For authors of config generators and of code that calls the core's API. The 1.15
 |---|---|---|
 | the tags `with_gvisor` and `http2legacy` | gone from the tag set; new in the binaries: `with_ikev2`, `with_acme`, `with_ccm`, `with_ocm`, `with_cloudflared`, `with_usbip`; new in the AAR: `with_ikev2`, `with_sstp` | update the pinned list of tags: `make -f Makefile.lx lx-print-tags` |
 | `make lib_install`, `make lib_android` | `make -f Makefile.lx lx-libbox`, the AARs are in `build/ffi/` | the upstream target `lib_android` still exists but builds without the fork's tags; [what the build needs](lx-config.md#12-validate--build) |
-| five fork submodules and five `replace` lines in `go.mod` | four: `submodules/gvisor` is gone | a program that embeds the core as a Go module drops the `replace` of gVisor and points the others at the submodules of the pinned commit |
+| five fork submodules and five `replace` lines in `go.mod` | the binary uses four: `sing-wireguard`, `sing-tailscale`, `sing-tun`, `utls`. The submodule `wireguard-go` goes only into the tests; `gvisor` and `sing-quic` are gone | a program that embeds the core as a Go module keeps these four `replace` lines, points them at the submodules of the pinned commit and drops the rest |
 
 ## What changed between the 1.15 pre-releases
 
 For those already built with one 1.15 pre-release and moving to the next.
+
+### `v1.15.0-lx.1-rc.14` after rc.13
+
+Fixes to rc.13 on the same upstream. The public API of libbox and `apiVersion` (`7`) do not change, no key is removed.
+
+| rc.13 | rc.14 | What the client does |
+|---|---|---|
+| — | a new key of the `masque-client` node: `handshake_detour_warmup`, `true` or `false`, `true` without the key. The node makes a handshake with WARP on the direct line before it moves the connection there ([why](masque-explained.md#15-the-exit-country-is-the-one-the-tunnel-was-opened-from)) | nothing: it is on by itself. Show a switch next to `handshake_detour`; without that key it has no effect. Cores before rc.14 do not know the key, and a config with it does not load |
+| with `handshake_detour` there was no site name on the direct line | the name is visible: it is `tls.server_name`, `www.cloudflare.com` by default | where the network does not let that name through, set another one, the one an ordinary WARP node opens with |
+| the connection test named a rejected DNS query of type HTTPS as the cause, although the address had been received | it names the place where the connection itself broke | nothing |
+
+### `v1.15.0-lx.1-rc.13` after rc.12
+
+Fixes to rc.12 on the same upstream. libbox gets one call, `CommandClient.MatchRoute`; the rest of its public API
+and `apiVersion` (`7`) do not change, no key is removed. The steps of rc.12 below still have to be made by a client that comes from rc.11.
+
+| rc.12 | rc.13 | What the client does |
+|---|---|---|
+| an IPv6 address in `server` of a `masque-client` with `handshake_detour`: a load error | works; an IPv6 address in `address` is required, without it `handshake_detour with an IPv6 server requires an IPv6 address in address: …` | allow it in the form. Suggest `2606:4700:103::2` with port 443, then `2606:4700:104::2`; `2606:4700:103::3` and `2606:4700:102::2` do not fit. Tell the user that IPv6 is needed on their network and on the jump server, and that the first try can fail: the node repeats by itself |
+| after silence over `handshake_detour` the status stays `up` | the tunnel may be opened up to three times in a row, all this time the state is `connecting` | do not take a `connecting` of 10–15 s for a failure on a bad network |
+| new failures of `handshake_detour` | `move to the direct line: the server went silent after the first answer`; `the server has no IPv4 or IPv6 address: …`; `…; the server address is IPv6, the jump server has to support IPv6` | show the text; if you match on text, add them |
+| WireGuard and AmneziaWG were silent for 15–20 s after the network returned | they shake hands again at once | remove a workaround, if you restarted the core after a change of the network |
+| — | `MatchRoute`: which route rule and rule set apply to a site, answered by the running core without connecting ([fields](lxd-grpc-api.md#message-field-reference)) | nothing, or add a check "which rule applies". For apps behind TUN set `appDNS`; show `notEvaluated`: those rules could not be decided. An older core answers `Unimplemented` |
+| NetBird was in the AAR only | the `netbird` endpoint and DNS server are in every build (`with_netbird`) | nothing. A `setup_key` that is not a UUID stops the core at the start: `invalid setup key` |
+| `lxd` exited on an option deprecated in 1.14 | it warns; `sing-box run` still exits ([the table above](#the-config-does-not-load)) | nothing for `lxd` |
+| the Kotlin compiler of the AAR was the one of the CI image | it is pinned in `kotlin.version` | build from source with that version to get the same classes |
+
+### `v1.15.0-lx.1-rc.12` after rc.11
+
+WireGuard, AmneziaWG and Tailscale work on new upstream libraries, `sing-wireguard` and `sing-tailscale`.
+Traffic on the wire, the keys of the nodes and the state of a Tailscale node stay the same. `apiVersion` is `7`.
+
+One state does not carry over: a `tailscaled.state` sealed with a TPM by the official client. The core sets it aside as
+`tailscaled.state.corrupt-<time>`, and the node asks for a new login.
+
+**The config.**
+
+| rc.11 | rc.12 | What the client does |
+|---|---|---|
+| `capsule_include_context_id` of `masque-client` | a load error: ``unknown field "capsule_include_context_id"`` with the hint ``renamed in 1.15: write `disable_capsule_context_id: true` instead of `false`, and remove the key instead of `true` `` | write as the hint says. With `profile: cloudflare` neither key is needed |
+| `allowed_ips` of a `wireguard` peer | works, with the warning `` `allowed_ips` in WireGuard peers is deprecated in sing-box 1.15.0 and will be removed in sing-box 1.17.0 `` | remove `["0.0.0.0/0", "::/0"]`: without the key the first peer carries every address. Narrower lists and several peers: [what to write](protocols-transports.md#the-key-allowed_ips-is-deprecated) |
+| `lx.wg.buffers` | does nothing, a warning: `lx.wg.buffers (it has no effect: packet buffers are allocated by the size of the packet) is deprecated in sing-box 1.15.0 and will be removed in a future version.` | remove the block |
+| `derp_servers` of `tailcat`: `host`, `ipv4`, `ipv6`, `derp_port`, `cert_name` | a load error, `unknown field` | an address as a string, or an object with `server`, `server_port`, `stun_port`, `tls` |
+| `detour`, `outbound`, `outbounds`, `default`, `final`, `download_detour`, `external_ui_download_detour` hold a tag | a tag as before, or an object `{"tag": "…", …}` that also selects a WireGuard peer (`"peer"`) or a Tailscale exit node (`"exit_node"`) | nothing, if you write the config yourself. If you read a config made by someone else, expect an object in these places |
+| `certificate` and `certificate_path` together in the `tls` of an inbound: the file was ignored | a load error, `certificate is conflict with certificate_path`; the same for `key`, `client_certificate` and `ech.key` | keep one of the two |
+
+New keys: `tag` of a WireGuard peer; `derp_dialer`, `derp_region`, `derp_servers`, `disable_control_derp_servers`,
+`wireguard_dialer` of `tailscale`; `allowed_routes` in `users[]` of `masque-server`, the networks a client may
+announce. `advertise_routes`, `split_dns_domains`, `ike_proposals` and `esp_proposals` take a single value
+without brackets too.
+
+`detour` of a `tailscale` endpoint carries the control server, the requests for certificates and DERP, as before.
+The direct path to the peers is UDP and goes past it, as before too: `wireguard_dialer` sends it through a node. With
+`derp_dialer` DERP goes by that key instead. A Tailscale node that sends everything through `jump`:
+
+```json
+{
+  "type": "tailscale", "tag": "ts",
+  "detour": "jump",
+  "wireguard_dialer": { "detour": "jump" }
+}
+```
+
+`derp_dialer.detour` without `derp_region` or `derp_servers` is a load error:
+`` `derp_dialer.detour` requires `derp_region` or `derp_servers` ``.
+
+**Errors of AmneziaWG come at load.** A mistake in `h1`–`h4`, `i1`–`i5` or a size used to show when the node started,
+and with `lazy_build` at the first connection. Now the config does not load, and `CheckConfig` and `sing-box check` name
+the field: `amneziawg: h1 and h2 must not overlap`, `amneziawg: parse i1: tag <q>: unknown tag`
+([all texts](protocols-transports.md#29-validation-errors-verbatim)). One node with such a mistake stops the whole
+config, so check the node when it is imported.
+
+**The API and the AAR.**
+
+| rc.11 | rc.12 | What the client does |
+|---|---|---|
+| `AutoRedirectHandler` has four methods | one more: `RedirectPacketFileDescriptor() (int32, error)` | the core gives the handler itself. If you pass it to a privileged process through a wrapper of your own, add the method to the wrapper |
+| `SendTaildropFiles(options, handler)` returns a `TaildropSendSession`; the app calls `WriteChunk` and `FinishFile` | `SendTaildropFiles(ctx, options, handler)` works until the files are sent and returns the error; `TaildropSendSession` is gone | give the data in `ReadChunk(ctx, fileIndex, maxBytes)` of the handler; there is no `OnFinish`, the end is the return of the call |
+| `active` of a Tailscale peer: we have sent to it in the last seconds | there is a live WireGuard session with it, younger than 180 s | expect the dot to stay lit for up to three minutes after the traffic |
+| `path` of an idle Tailscale peer stays `DIRECT` | about a minute after the traffic it turns into `DERP` | do not show it as a loss of the direct path |
+| `SubscribeTaildropInbox` of a node with `disable_taildrop` gives an empty list | `FailedPrecondition`, `Taildrop is disabled on this node` | do not subscribe while the key is set |
+| `lastHandshakeUnix` of a WireGuard peer is `0` after a wake | the time of the last handshake while its session is valid, up to 180 s | nothing |
+| — | `localURL`, `supportsDeviceCode`, `deviceCode` in the VPN login form, `RequestVPNDeviceCode` in libbox | optional |
+| — | the RPCs of NetBird, `SubscribeNetBirdStatus` and others | nothing, or show the node: since rc.13 every build of the fork has NetBird (`with_netbird`), a user can add the `netbird` endpoint in the config by hand |
+
+The numbers of the existing fields of the proto have not changed.
+
+**The log of WireGuard.** If you look for lines by their text:
+
+| rc.11 | rc.12 |
+|---|---|
+| `Sending handshake initiation` | `initiating handshake`, on a repeat `retrying handshake` |
+| `Received handshake response` | `handshake complete` |
+| `Handshake did not complete after …` | `handshake timed out after … attempts, queued packets dropped: …` |
+| `trigger=giveup, no traffic` | no such line; the end of the attempts is `handshake timed out after … attempts`, at the debug level when no packet was waiting |
+| `UDP bind has been updated` | `listening on UDP port …` |
+| `WARP refused session … handshake started` | `WARP refused the session (refusal cf…), handshake started` |
+| `Ignoring 16-byte datagram …` | `16-byte datagram … is not a refusal of the current session` |
+
+A dead path that the core heals gives `rebound socket for self-heal (trigger=…, fresh port=…)`. The lines
+`lx idle: …` and `lx endpoint: …` are the same.
+
+**Building.** In `go.mod` of a program that embeds the core as a Go module: add `replace` for `sing-wireguard` and
+`sing-tailscale`, drop the ones for `wireguard-go` and `sing-quic`, leave `sing-tun` and `utls`; point them at the
+submodules of the pinned commit.
 
 ### `v1.15.0-lx.1-rc.11` after rc.10
 
@@ -243,7 +371,7 @@ together with `profile: cloudflare`. The config does not load when:
 | no `profile: cloudflare` | `handshake_detour requires profile: cloudflare` |
 | `detour` on the same node | `handshake_detour conflicts with detour: the traffic of the node goes directly` |
 | `version` is 1 or 2 | `handshake_detour requires HTTP/3: remove version …` |
-| `server` is an IPv6 address | `handshake_detour requires an IPv4 server: …` |
+| `server` is an IPv6 address and `address` has none | `handshake_detour with an IPv6 server requires an IPv6 address in address: …` |
 | the tag names nothing | `handshake_detour: unknown outbound/endpoint tag: …` |
 | the tag is the node itself, or the path of that node goes through it | `handshake_detour is the endpoint itself`, `handshake_detour goes through the endpoint itself: a -> b -> warp` |
 

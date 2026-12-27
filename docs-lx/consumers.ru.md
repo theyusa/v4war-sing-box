@@ -19,6 +19,10 @@
   - [API и AAR](#api-и-aar)
   - [Сборка ядра](#сборка-ядра)
 - [Что изменилось между пререлизами 1.15](#что-изменилось-между-пререлизами-115)
+  - [`v1.15.0-lx.1-rc.14` после rc.13](#v1150-lx1-rc14-после-rc13)
+  - [`v1.15.0-lx.1-rc.13` после rc.12](#v1150-lx1-rc13-после-rc12)
+  - [`v1.15.0-lx.1-rc.12` после rc.11](#v1150-lx1-rc12-после-rc11)
+  - [`v1.15.0-lx.1-rc.11` после rc.10](#v1150-lx1-rc11-после-rc10)
   - [`v1.15.0-lx.1-rc.10` после rc.9](#v1150-lx1-rc10-после-rc9)
 
 ## Собственные потребители
@@ -31,7 +35,7 @@
 
 ## Проекты на базе sing-box-lx
 
-Независимые проекты, которые поставляют это ядро, встраивают его или строятся на нём. Здесь они не сопровождаются; список составлен по их публичным репозиториям на 2026-12-20.
+Независимые проекты, которые поставляют это ядро, встраивают его или строятся на нём. Здесь они не сопровождаются; список составлен по их публичным репозиториям на 2026-12-26.
 
 ### Клиенты и приложения
 
@@ -65,6 +69,24 @@
 | [Aurora VPN](https://github.com/JustRin/aurora-vpn) | клиент для Windows с движками sing-box и Xray | узнаёт ядро sing-box-lx по `-lx` в версии и включает серверы AmneziaWG только на нём |
 | [KVT](https://github.com/kostiashkaaa/KVT-client) | клиент для Windows с раздельной маршрутизацией | поставляет запиненный релиз sing-box-lx отдельным бинарём для серверов AmneziaWG |
 | [meshbox](https://github.com/Petrenko-Daniil/meshbox) | движок MeshVPN для клиента и сервера, pre-alpha | встраивает запиненные исходники sing-box-lx со своей серией патчей поверх |
+| [Chameleon](https://github.com/Rabkaps/Chameleon) | клиент для Android и десктопа (Compose Multiplatform) | сборка для Android берёт `libbox` из запиненного релиза sing-box-lx и проверяет SHA-256 |
+| [NekoPro](https://github.com/MoonlitNeko/NekoProForAndroid) | Android-клиент линии NekoBox на базе OwnBox | собирает ядро из исходников запиненного тега sing-box-lx; стоит на линии 1.15 |
+| [ZHub](https://github.com/othoryel/zhub) | Zapret 2, VPN и прокси для Telegram в одном приложении для Windows и Linux | sing-box-lx — его VPN-движок; приложение скачивает его из релизов этого репозитория |
+| [FoxTunnel](https://github.com/Floorys/FoxTunnel) | расширение Firefox с локальным помощником для Windows | помощник скачивает запиненный релиз sing-box-lx, проверяет SHA-256 и запускает его |
+| 3vpn ([Android](https://github.com/sobhan-oliaei/3vpn-android-app), [Windows](https://github.com/sobhan-oliaei/3vpn-windows-app)) | клиенты для подписок с интерфейсом на персидском | поставляют собственные облегчённые сборки sing-box-lx |
+| [Arrow VPN](https://github.com/arrow-systems-org/arrow-vpn-windows) | клиент для Windows для своих и сторонних подписок | sing-box-lx — его движок |
+| RedShift ([Android](https://github.com/mindwork73/Redshift), [Windows](https://github.com/mindwork73/Redshift-Desktop)) | клиенты сервиса RedPill Cloud | запускают sing-box-lx внутри процесса приложения: на Android через JNI, на Windows как Go-модуль из запиненного тега |
+| [Lampa Desktop](https://github.com/VerentiX/Lampa-Desktop) | клиент Lampa VPN для Windows | поставляет собственную сборку запиненного тега sing-box-lx со своим патчем |
+| [Fetu](https://github.com/0xccbox/fetu) | VPN-клиент для Android, Android TV, Windows, Linux и macOS | пинит релиз sing-box-lx и проверяет SHA-256 |
+| [Native](https://github.com/obuqwe/native-tunnel) | клиент для macOS в строке меню (Swift) | собирает своё единственное ядро из ветки `lx` |
+| [sing-box-win](https://github.com/cyannuk/sing-box-win) | клиент для Windows в трее | встраивает ядро как Go-модуль через `replace` на релизный тег, вместе с форками сабмодулей sing-box-lx |
+| [NurVPN](https://github.com/javoxir5543/NurVPN) | Android-клиент | поставляет `libbox` из sing-box-lx в собственной пересборке |
+| [Amnezia MT](https://github.com/Skeltx/Amnezia-MT) | Android-клиент AmneziaWG с несколькими туннелями одновременно | его движок маршрутизации — собственная сборка `libbox` из запиненного тега sing-box-lx |
+| [Cyber6](https://github.com/6ixbidev/Cyber6-Android) | Android-клиент для V2Ray, WireGuard и MASQUE | использует `libbox`, собранный из тега sing-box-lx, как одно из ядер |
+| [LxPilot](https://github.com/chaospersei/lxpilot) | нативный клиент macOS для sing-box-lx (SwiftUI) | скачивает ядро из релизов этого репозитория и сверяет с `SHA256SUMS` |
+| [Waarp](https://github.com/INNVoices/waarp) | маршрутизация по приложениям для Windows и Android | его Android-`libbox` — собственная сборка запиненной версии sing-box-lx |
+| [OmniVPN](https://github.com/Betalgezia/OmniVPN) | Android-клиент | использует `libbox` из запиненного релиза sing-box-lx |
+| [Vector](https://github.com/dp0sk/Vector) | нативный клиент для Linux со сменными движками | поставляет запиненный релиз sing-box-lx рядом с sing-box и Xray |
 
 ### Скрипты для роутеров
 
@@ -76,7 +98,7 @@
 | [mawg](https://github.com/MarkinAlexander/mawg) | менеджер WireGuard / AmneziaWG для Keenetic / Netcraze и OpenWrt | ставит sing-box-lx из своей панели как движок для прокси-узлов |
 | [cheburnet](https://github.com/ph4n70m1984/cheburnet) | прозрачный прокси и демон маршрутизации | предлагает sing-box-lx как ядро в установщике и собирает пакеты из релизного тега |
 | [singA](https://github.com/infinjest/singA) | прозрачный шлюз для OpenWrt с веб-интерфейсом | sing-box-lx — его ядро; установщик берёт последний релиз |
-| [Forkop](https://github.com/ushan0v/forkop) | маршрутизация трафика по правилам для OpenWrt | его ядро [sing-box-forkop](https://github.com/ushan0v/sing-box-forkop) содержит реализацию TrustTunnel из этого репозитория — 19 из 26 файлов TrustTunnel совпадают со здешними байт в байт — без указания источника |
+| [Forkop](https://github.com/ushan0v/forkop) | маршрутизация трафика по правилам для OpenWrt | его ядро [sing-box-forkop](https://github.com/ushan0v/sing-box-forkop) берёт из sing-box-lx [TrustTunnel](https://github.com/ushan0v/sing-box-forkop/commit/9bde9d40d), часть доработок AmneziaWG и ряд исправлений и называет источник в описаниях коммитов |
 | [RouterBox](https://github.com/nekl3103/RouterBox) | клиент для OpenWrt с панелью LuCI | sing-box-lx — его ядро |
 | [xkeen-ik](https://github.com/icomium/xkeen-ik) | веб-панель для Keenetic, которая ставит SKeen с sing-box-lx | скачивает релиз sing-box-lx под архитектуру роутера и проверяет SHA-256 и `with_xhttp` |
 | [Ruter v2](https://github.com/GennadyVyazmin/ruter-v2) | VPN-шлюз на Debian | скачивает запиненный архив sing-box-lx и проверяет SHA-256 |
@@ -110,7 +132,7 @@
 
 Для авторов генераторов конфига и кода, который вызывает API ядра. Линия 1.15 выходит пререлизами `v1.15.0-lx.1-rc.N`; «Latest» остаётся за линией 1.14. В таблицах только то, что клиенту, работающему с 1.14, придётся поменять или что он заметит.
 
-Линии различает `GetVersion`: `apiVersion` равен `4` на 1.14 и `6` на 1.15.
+Линии различает `GetVersion`: `apiVersion` равен `4` на 1.14 и `7` на 1.15 (`6` до rc.11 включительно).
 
 ### Конфиг не загружается
 
@@ -122,7 +144,7 @@
 | `"tailscale"` в `sniffer` действия `sniff` | `unknown sniffer: tailscale` | `tailscale-disco`: [снифферы](lx-sniff.ru.md#ядро-узнаёт-vpn-туннели-и-звонки) |
 | `fragment: true` и `record_fragment: true` в одном блоке `tls` | `` `fragment` and `record_fragment` are mutually exclusive `` | оставить один метод, см. следующую таблицу |
 
-**Опции, устаревшие в 1.14, останавливают бинарь `sing-box`.** Апстрим удаляет их в 1.16. На 1.14 они дают предупреждение, а на 1.15 `sing-box run`, `check` и `lxd` пишут в журнал ошибку и завершаются, если в окружении нет `ENABLE_DEPRECATED_<ИМЯ>=true`. `check` находит только часть: остальные читаются при старте. В AAR они остаются предупреждениями в `GetDeprecatedNotes`, с пометкой `Impending`. Замены — в [руководстве апстрима по переходу](https://sing-box.sagernet.org/en/docs/migration/).
+**Опции, устаревшие в 1.14, останавливают бинарь `sing-box`.** Апстрим удаляет их в 1.16. На 1.14 они дают предупреждение, а на 1.15 `sing-box run` и `check` пишут в журнал ошибку и завершаются, если в окружении нет `ENABLE_DEPRECATED_<ИМЯ>=true`. `lxd` делал так же до rc.12 включительно, с rc.13 он только предупреждает. `check` находит только часть: остальные читаются при старте. В AAR они остаются предупреждениями в `GetDeprecatedNotes`, с пометкой `Impending`. Замены — в [руководстве апстрима по переходу](https://sing-box.sagernet.org/en/docs/migration/).
 
 | Опция | `<ИМЯ>` |
 |---|---|
@@ -147,8 +169,9 @@
 | `quic_session_receive_window` у outbound'а `naive` | предупреждение об устаревшем ключе | `connection_receive_window` |
 | `"protocol": "tailscale"` в правиле | загружается и никогда не совпадает | `tailscale-disco` |
 | `lx.fast_fail: true` проверяет туннели по их настройкам | ещё включает пробу IPv6 через узел и судит `direct`, `tailscale`, `socks` 4 и узлы, которые не возят UDP; IPv6 через ещё не проверенный узел получает отказ | пробу выключает `"ipv6_probe": false` |
-| `lx.wg.buffers.send_by_mtu` по умолчанию `true` | по умолчанию `false`; появился ключ `receive_copy` | не писать ключи или писать нужное значение: [`lx.wg`](lx-block.ru.md#lxwg--endpointы-wireguard--amneziawg) |
-| `lx.wg.buffers.read_datagram_count` задаёт размер пачки чтения | ничего не делает, предупреждение об устаревшем ключе | убрать ключ |
+| `lx.wg.buffers` настраивает буферы пакетов WireGuard | ничего не делает, предупреждение об устаревшем ключе: пакет занимает буфер по своему размеру | убрать блок |
+| `allowed_ips` у пира `wireguard` | действует, с предупреждением; апстрим уберёт ключ в 1.17.0 | убрать: без ключа первый пир несёт все адреса ([что писать взамен](protocols-transports.ru.md#ключ-allowed_ips-устарел)) |
+| переменные `TS_FORCE_NOISE_443`, `TS_DEBUG_ALWAYS_USE_DERP` и другие `TS_*` официального клиента Tailscale | не читаются | не задавать |
 | outbound `http` говорит по HTTP/1.1 и возит только TCP | с `tls` сначала предлагает прокси HTTP/2, если не заданы `path` или заголовок `Host`; принимает и UDP и просит у прокси CONNECT-UDP | HTTP/1.1 сохраняет `version: 1`; если прокси не возит UDP — правило `reject` для UDP перед этим узлом |
 
 ### API и AAR
@@ -170,11 +193,117 @@
 |---|---|---|
 | теги `with_gvisor` и `http2legacy` | в наборе их нет; новые в бинарях: `with_ikev2`, `with_acme`, `with_ccm`, `with_ocm`, `with_cloudflared`, `with_usbip`; новые в AAR: `with_ikev2`, `with_sstp` | обновить запиненный список тегов: `make -f Makefile.lx lx-print-tags` |
 | `make lib_install`, `make lib_android` | `make -f Makefile.lx lx-libbox`, AAR лежат в `build/ffi/` | апстримная цель `lib_android` осталась, но собирает без тегов форка; [что нужно для сборки](lx-config.ru.md#12-проверка-и-сборка) |
-| пять форк-сабмодулей и пять строк `replace` в `go.mod` | четыре: `submodules/gvisor` нет | программа, которая встраивает ядро как Go-модуль, убирает `replace` на gVisor, а остальные направляет на сабмодули запиненного коммита |
+| пять форк-сабмодулей и пять строк `replace` в `go.mod` | в бинарь идут четыре: `sing-wireguard`, `sing-tailscale`, `sing-tun`, `utls`. Сабмодуль `wireguard-go` нужен только тестам; `gvisor` и `sing-quic` нет | программа, которая встраивает ядро как Go-модуль, держит эти четыре строки `replace`, направляет их на сабмодули запиненного коммита и убирает остальные |
 
 ## Что изменилось между пререлизами 1.15
 
 Для тех, кто уже собран с одним пререлизом 1.15 и переходит на следующий.
+
+### `v1.15.0-lx.1-rc.14` после rc.13
+
+Исправления к rc.13 на том же апстриме. Публичный API libbox и `apiVersion` (`7`) не меняются, ключи не удаляются.
+
+| rc.13 | rc.14 | Что сделать клиенту |
+|---|---|---|
+| — | новый ключ узла `masque-client`: `handshake_detour_warmup`, `true` или `false`, без ключа — `true`. Узел проводит на прямой линии рукопожатие с WARP перед тем, как перевести туда соединение ([зачем](masque-explained.ru.md#15-страна-выхода--та-откуда-открыт-туннель)) | ничего: оно включено само. Переключатель показывать рядом с `handshake_detour`, без него ключ ни на что не влияет. Ядра до rc.14 ключ не знают, и конфиг с ним не загружается |
+| имени сайта на прямой линии при `handshake_detour` не было | оно видно: это `tls.server_name`, по умолчанию `www.cloudflare.com` | там, где сеть это имя не пропускает, ставить другое — то, с которым открывается обычный узел WARP |
+| проверка соединения называла причиной отклонённый запрос DNS типа HTTPS, хотя адрес был получен | называет место, где оборвалось само соединение | ничего |
+
+### `v1.15.0-lx.1-rc.13` после rc.12
+
+Исправления к rc.12 на том же апстриме. В libbox один новый вызов, `CommandClient.MatchRoute`; остальной публичный
+API и `apiVersion` (`7`) не меняются, ключи не удаляются.
+Клиенту, который переходит с rc.11, нужно сделать и всё из раздела rc.12 ниже.
+
+| rc.12 | rc.13 | Что сделать клиенту |
+|---|---|---|
+| адрес IPv6 в `server` у `masque-client` с `handshake_detour`: ошибка загрузки | работает; нужен адрес IPv6 в `address`, без него `handshake_detour with an IPv6 server requires an IPv6 address in address: …` | разрешить в форме. Советовать `2606:4700:103::2` с портом 443, затем `2606:4700:104::2`; `2606:4700:103::3` и `2606:4700:102::2` не годятся. Сказать человеку, что IPv6 нужен и в его сети, и у jump-сервера, и что первая попытка может сорваться: узел повторит сам |
+| при молчании через `handshake_detour` статус остаётся `up` | туннель может открываться до трёх раз подряд, всё это время состояние — `connecting` | в плохой сети не принимать `connecting` в 10–15 с за отказ |
+| новые отказы `handshake_detour` | `move to the direct line: the server went silent after the first answer`; `the server has no IPv4 or IPv6 address: …`; `…; the server address is IPv6, the jump server has to support IPv6` | показать текст; если разбираете по тексту, добавить их |
+| WireGuard и AmneziaWG молчали 15–20 с после возврата сети | здороваются заново сразу | убрать обход, если вы перезапускали ядро при смене сети |
+| — | `MatchRoute`: какое правило и какой набор сработают для сайта, ответ запущенного ядра без подключения ([поля](lxd-grpc-api.ru.md#справочник-полей-сообщений)) | ничего или добавить проверку «какое правило сработает». Для приложений за TUN ставить `appDNS`; показывать `notEvaluated`: эти правила вычислить не удалось. Старое ядро отвечает `Unimplemented` |
+| NetBird был только в AAR | endpoint и DNS-сервер `netbird` есть во всех сборках (`with_netbird`) | ничего. `setup_key` не вида UUID останавливает ядро на старте: `invalid setup key` |
+| `lxd` завершался на опции, устаревшей в 1.14 | предупреждает; `sing-box run` по-прежнему завершается ([таблица выше](#конфиг-не-загружается)) | для `lxd` ничего |
+| компилятор Kotlin для AAR брался из образа CI | запинен в `kotlin.version` | собирать из исходников этой версией, чтобы получить те же классы |
+
+### `v1.15.0-lx.1-rc.12` после rc.11
+
+WireGuard, AmneziaWG и Tailscale работают на новых апстримных библиотеках, `sing-wireguard` и `sing-tailscale`.
+Формат на проводе, ключи узлов и состояние узла Tailscale прежние. `apiVersion` — `7`.
+
+Не переносится одно состояние: `tailscaled.state`, запечатанный TPM официальным клиентом. Ядро откладывает его под
+именем `tailscaled.state.corrupt-<время>`, и узел просит новый вход.
+
+**Конфиг.**
+
+| rc.11 | rc.12 | Что сделать клиенту |
+|---|---|---|
+| `capsule_include_context_id` у `masque-client` | ошибка загрузки: ``unknown field "capsule_include_context_id"`` с подсказкой ``renamed in 1.15: write `disable_capsule_context_id: true` instead of `false`, and remove the key instead of `true` `` | написать по подсказке. С `profile: cloudflare` не нужен ни тот, ни другой |
+| `allowed_ips` у пира `wireguard` | действует, с предупреждением `` `allowed_ips` in WireGuard peers is deprecated in sing-box 1.15.0 and will be removed in sing-box 1.17.0 `` | убрать `["0.0.0.0/0", "::/0"]`: без ключа первый пир несёт все адреса. Списки уже и несколько пиров: [что писать](protocols-transports.ru.md#ключ-allowed_ips-устарел) |
+| `lx.wg.buffers` | ничего не делает, предупреждение: `lx.wg.buffers (it has no effect: packet buffers are allocated by the size of the packet) is deprecated in sing-box 1.15.0 and will be removed in a future version.` | убрать блок |
+| `derp_servers` у `tailcat`: `host`, `ipv4`, `ipv6`, `derp_port`, `cert_name` | ошибка загрузки, `unknown field` | адрес строкой или объект с `server`, `server_port`, `stun_port`, `tls` |
+| в `detour`, `outbound`, `outbounds`, `default`, `final`, `download_detour`, `external_ui_download_detour` стоит тег | тег, как раньше, или объект `{"tag": "…", …}`, который ещё и выбирает пира WireGuard (`"peer"`) или exit node Tailscale (`"exit_node"`) | ничего, если конфиг пишете вы сами. Если читаете чужой конфиг, ждите в этих местах и объект |
+| `certificate` и `certificate_path` вместе в `tls` у inbound'а: файл не учитывался | ошибка загрузки, `certificate is conflict with certificate_path`; так же с `key`, `client_certificate` и `ech.key` | оставить одно из двух |
+
+Новые ключи: `tag` у пира WireGuard; `derp_dialer`, `derp_region`, `derp_servers`, `disable_control_derp_servers`,
+`wireguard_dialer` у `tailscale`; `allowed_routes` в `users[]` у `masque-server` — сети, которые клиенту разрешено
+объявлять. `advertise_routes`, `split_dns_domains`, `ike_proposals` и `esp_proposals` принимают и одно значение без
+скобок.
+
+`detour` у endpoint'а `tailscale`, как и раньше, несёт сервер управления, запросы сертификатов и DERP. Прямой путь до
+пиров — это UDP, он, как и раньше, идёт мимо: через узел его ведёт `wireguard_dialer`. С `derp_dialer` DERP идёт
+по этому ключу. Узел Tailscale, который всё отправляет через `jump`:
+
+```json
+{
+  "type": "tailscale", "tag": "ts",
+  "detour": "jump",
+  "wireguard_dialer": { "detour": "jump" }
+}
+```
+
+`derp_dialer.detour` без `derp_region` или `derp_servers` — ошибка загрузки:
+`` `derp_dialer.detour` requires `derp_region` or `derp_servers` ``.
+
+**Ошибки AmneziaWG видны при загрузке.** Раньше ошибка в `h1`–`h4`, `i1`–`i5` или в размере всплывала на старте узла, а
+с `lazy_build` — на первом соединении. Теперь конфиг не загружается, а `CheckConfig` и `sing-box check` называют поле:
+`amneziawg: h1 and h2 must not overlap`, `amneziawg: parse i1: tag <q>: unknown tag`
+([все тексты](protocols-transports.ru.md#29-ошибки-валидации-дословно)). Один такой узел останавливает весь
+конфиг, поэтому проверяйте узел при импорте.
+
+**API и AAR.**
+
+| rc.11 | rc.12 | Что сделать клиенту |
+|---|---|---|
+| у `AutoRedirectHandler` четыре метода | ещё один: `RedirectPacketFileDescriptor() (int32, error)` | обработчик отдаёт само ядро. Если вы передаёте его в привилегированный процесс через свою обёртку, добавьте метод в неё |
+| `SendTaildropFiles(options, handler)` возвращает `TaildropSendSession`; приложение зовёт `WriteChunk` и `FinishFile` | `SendTaildropFiles(ctx, options, handler)` работает, пока файлы не отправлены, и возвращает ошибку; `TaildropSendSession` нет | отдавать данные в `ReadChunk(ctx, fileIndex, maxBytes)` обработчика; `OnFinish` нет, конец — возврат вызова |
+| `active` у пира Tailscale: мы писали ему в последние секунды | с ним есть живая сессия WireGuard моложе 180 с | точка активности горит до трёх минут после трафика |
+| `path` простаивающего пира Tailscale остаётся `DIRECT` | примерно через минуту после трафика меняется на `DERP` | не показывать это как потерю прямого пути |
+| `SubscribeTaildropInbox` узла с `disable_taildrop` отдаёт пустой список | `FailedPrecondition`, `Taildrop is disabled on this node` | не подписываться, пока ключ стоит |
+| `lastHandshakeUnix` у пира WireGuard после пробуждения — `0` | время последнего рукопожатия, пока его сессия годна, до 180 с | ничего |
+| — | `localURL`, `supportsDeviceCode`, `deviceCode` в форме входа VPN, `RequestVPNDeviceCode` в libbox | по желанию |
+| — | RPC NetBird, `SubscribeNetBirdStatus` и другие | ничего или показать узел: с rc.13 NetBird есть во всех сборках форка (`with_netbird`), человек может вписать endpoint `netbird` в конфиг сам |
+
+Номера прежних полей в прото не менялись.
+
+**Лог WireGuard.** Если вы ищете строки по тексту:
+
+| rc.11 | rc.12 |
+|---|---|
+| `Sending handshake initiation` | `initiating handshake`, на повторе `retrying handshake` |
+| `Received handshake response` | `handshake complete` |
+| `Handshake did not complete after …` | `handshake timed out after … attempts, queued packets dropped: …` |
+| `trigger=giveup, no traffic` | такой строки нет; о конце попыток говорит `handshake timed out after … attempts`, на уровне debug, если ни один пакет не ждал |
+| `UDP bind has been updated` | `listening on UDP port …` |
+| `WARP refused session … handshake started` | `WARP refused the session (refusal cf…), handshake started` |
+| `Ignoring 16-byte datagram …` | `16-byte datagram … is not a refusal of the current session` |
+
+Когда ядро само лечит мёртвый путь, в логе `rebound socket for self-heal (trigger=…, fresh port=…)`. Строки
+`lx idle: …` и `lx endpoint: …` прежние.
+
+**Сборка.** В `go.mod` программы, которая встраивает ядро как Go-модуль: добавить `replace` для `sing-wireguard` и
+`sing-tailscale`, убрать для `wireguard-go` и `sing-quic`, `sing-tun` и `utls` оставить; направить на сабмодули
+запиненного коммита.
 
 ### `v1.15.0-lx.1-rc.11` после rc.10
 
@@ -243,7 +372,7 @@
 | нет `profile: cloudflare` | `handshake_detour requires profile: cloudflare` |
 | на том же узле `detour` | `handshake_detour conflicts with detour: the traffic of the node goes directly` |
 | `version` — 1 или 2 | `handshake_detour requires HTTP/3: remove version …` |
-| `server` — адрес IPv6 | `handshake_detour requires an IPv4 server: …` |
+| `server` — адрес IPv6, а в `address` его нет | `handshake_detour with an IPv6 server requires an IPv6 address in address: …` |
 | тег никого не называет | `handshake_detour: unknown outbound/endpoint tag: …` |
 | тег — сам узел, или путь того узла идёт через него | `handshake_detour is the endpoint itself`, `handshake_detour goes through the endpoint itself: a -> b -> warp` |
 

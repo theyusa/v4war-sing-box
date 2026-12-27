@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
@@ -43,6 +44,9 @@ func TestTailscaleDisabledRefusesDials_LX(t *testing.T) {
 	if err := endpoint.Logout(ctx); !errors.Is(err, adapter.ErrTailscaleDisabled) {
 		t.Fatalf("logout: %v", err)
 	}
+	if err := endpoint.Reauthenticate(ctx); !errors.Is(err, adapter.ErrTailscaleDisabled) {
+		t.Fatalf("reauthenticate: %v", err)
+	}
 	if err := endpoint.TailscaleLogin(ctx, "tskey-auth-test"); !errors.Is(err, adapter.ErrTailscaleDisabled) {
 		t.Fatalf("login: %v", err)
 	}
@@ -52,6 +56,21 @@ func TestTailscaleDisabledRefusesDials_LX(t *testing.T) {
 	// Already in the target state: no backend call.
 	if err := endpoint.SetEnabled(false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The switch moves while a login waits for it: the login sees the new position.
+// The client is nil: a login that did not wait would panic.
+func TestReauthenticateWaitsForSwitch_LX(t *testing.T) {
+	endpoint := newToggleTestEndpoint(true, false)
+	release := endpoint.holdSwitchLx()
+	result := make(chan error, 1)
+	go func() { result <- endpoint.Reauthenticate(context.Background()) }()
+	time.Sleep(50 * time.Millisecond)
+	endpoint.disabled.Store(true)
+	release()
+	if err := <-result; !errors.Is(err, adapter.ErrTailscaleDisabled) {
+		t.Fatalf("got %v", err)
 	}
 }
 

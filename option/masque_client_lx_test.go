@@ -93,7 +93,7 @@ func TestMASQUEClientProfileEqualsUpstreamKeys(t *testing.T) {
 		},
 		"headers": { "Host": "cloudflareaccess.com", "Cf-Connect-Proto": "cf-connect-ip", "Pq-Enabled": "false" },
 		"protocol": "cf-connect-ip",
-		"capsule_include_context_id": false,
+		"disable_capsule_context_id": true,
 		"http2_connect_mode": "plain",
 		"address": ["172.16.0.2/32", "2001:db8::2/128"],
 		"mtu": 1280,
@@ -221,7 +221,6 @@ func TestMASQUEClientProfileExplicitWins(t *testing.T) {
 		expanded, _ := expandMASQUEClient(t, keys.node(""))
 		return expanded
 	}
-	includeContextID := true
 	for _, testCase := range []struct {
 		name  string
 		extra string
@@ -229,7 +228,6 @@ func TestMASQUEClientProfileExplicitWins(t *testing.T) {
 		apply func(want *option.MASQUEClientEndpointOptions)
 	}{
 		{"protocol", `"protocol": "connect-ip"`, "protocol", func(want *option.MASQUEClientEndpointOptions) { want.Protocol = "connect-ip" }},
-		{"context id", `"capsule_include_context_id": true`, "capsule_include_context_id", func(want *option.MASQUEClientEndpointOptions) { want.CapsuleIncludeContextID = &includeContextID }},
 		{"connect mode", `"http2_connect_mode": "extended"`, "http2_connect_mode", func(want *option.MASQUEClientEndpointOptions) { want.HTTP2ConnectMode = "extended" }},
 		{"host", `"headers": {"Host": "h.example"}`, "headers.Host", func(want *option.MASQUEClientEndpointOptions) {
 			want.Headers["Host"] = badoption.Listable[string]{"h.example"}
@@ -303,7 +301,7 @@ func TestMASQUEClientProfileRejects(t *testing.T) {
 		{"handshake_detour with detour", keys.node(`, "handshake_detour": "de", "detour": "nl"`), "handshake_detour conflicts with detour"},
 		{"handshake_detour with version 1", keys.node(`, "handshake_detour": "de", "version": 1`), "handshake_detour requires HTTP/3: remove version 1"},
 		{"handshake_detour with version 2", keys.node(`, "handshake_detour": "de", "version": 2`), "handshake_detour requires HTTP/3: remove version 2"},
-		{"handshake_detour with an IPv6 server", keys.node(`, "handshake_detour": "de", "server": "2606:4700:103::2"`), "handshake_detour requires an IPv4 server: 2606:4700:103::2"},
+		{"handshake_detour with an IPv6 server and no IPv6 address", keys.node(`, "handshake_detour": "de", "server": "2606:4700:103::2", "address": "172.16.0.2/32"`), "handshake_detour with an IPv6 server requires an IPv6 address in address: 2606:4700:103::2"},
 		{"private_key without profile", `{"server": "a.example", "private_key": "` + keys.privateKey + `"}`, "require profile"},
 		{"public_key without profile", `{"server": "a.example", "public_key": "` + keys.publicKey + `"}`, "require profile"},
 		{"client_certificate", keys.node(`, "tls": {"client_certificate": ["x"]}`), "private_key conflicts"},
@@ -330,7 +328,7 @@ func TestMASQUEClientProfileRejects(t *testing.T) {
 func TestMASQUEClientNoProfile(t *testing.T) {
 	for _, content := range []string{
 		`{"server": "a.example", "server_port": 443, "tls": {"enabled": true}}`,
-		`{"server": "162.159.198.2", "server_port": 443, "protocol": "cf-connect-ip", "capsule_include_context_id": false,
+		`{"server": "162.159.198.2", "server_port": 443, "protocol": "cf-connect-ip", "disable_capsule_context_id": true,
 		  "http2_connect_mode": "plain", "headers": {"Host": "cloudflareaccess.com"}, "address": ["172.16.0.2/32"],
 		  "tls": {"enabled": true, "client_certificate": ["C"], "client_key": ["K"]}}`,
 	} {
@@ -405,7 +403,7 @@ func TestMASQUEClientProfileChangesCarryValues(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"profile", "private_key", "public_key",
-		"protocol", "capsule_include_context_id", "http2_connect_mode", "keep_alive_period",
+		"protocol", "disable_capsule_context_id", "http2_connect_mode", "keep_alive_period",
 		"headers.Host", "headers.Cf-Connect-Proto", "headers.Pq-Enabled",
 		"tls.enabled", "tls.server_name", "tls.client_certificate", "tls.client_key", "tls.certificate_public_key_sha256",
 	}, fields)
@@ -492,4 +490,48 @@ func TestMASQUEClientNoDuplicateKeys(t *testing.T) {
 		PrivateKey string `json:"private_key,omitempty"`
 	}
 	require.Contains(t, duplicateJSONKeys(base, reflect.TypeFor[versionOptions]()), "private_key")
+}
+
+// lx: SPEC 204 C8 — the key keeps "not set" and false apart, stays in the
+// expanded options and asks for nothing.
+func TestHandshakeDetourWarmup(t *testing.T) {
+	t.Parallel()
+	const key = "handshake_detour_warmup"
+	keys := newWARPKeys(t)
+	yes, no := true, false
+	for written, want := range map[string]*bool{``: nil, `, "` + key + `": true`: &yes, `, "` + key + `": false`: &no} {
+		for _, detour := range []string{``, `, "handshake_detour": "de"`} {
+			options := decodeMASQUEClient(t, keys.node(detour+written))
+			expanded, changes, err := options.ExpandLXProfile()
+			require.NoError(t, err)
+			for _, change := range changes {
+				require.NotEqual(t, key, change.Field)
+			}
+			for _, options := range []*option.MASQUEClientEndpointOptions{options, expanded} {
+				require.Equal(t, want, options.HandshakeDetourWarmup)
+				content, err := json.Marshal(options)
+				require.NoError(t, err)
+				var fields map[string]any
+				require.NoError(t, json.Unmarshal(content, &fields))
+				value, isWritten := fields[key]
+				require.Equal(t, want != nil, isWritten)
+				if want != nil {
+					require.Equal(t, *want, value)
+				}
+			}
+		}
+		// Nor without the profile.
+		plain := &option.MASQUEClientEndpointOptions{MASQUEClientLXOptions: option.MASQUEClientLXOptions{HandshakeDetourWarmup: want}}
+		_, _, err := plain.ExpandLXProfile()
+		require.NoError(t, err)
+	}
+}
+
+// lx: SPEC 204 C2 — an IPv6 server needs an IPv6 address of the tunnel.
+func TestHandshakeDetourServer6(t *testing.T) {
+	t.Parallel()
+	keys := newWARPKeys(t)
+	expanded, _, err := decodeMASQUEClient(t, keys.node(`, "handshake_detour": "de", "server": "2606:4700:103::2"`)).ExpandLXProfile()
+	require.NoError(t, err)
+	require.Equal(t, "2606:4700:103::2", expanded.Server)
 }

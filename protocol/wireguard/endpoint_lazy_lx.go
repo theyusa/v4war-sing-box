@@ -27,16 +27,17 @@ const buildWaitMax = C.TCPTimeout
 
 // initLazyBuild reads lx.wg from the box context: whether this endpoint builds
 // lazily, and the per-box build budget when lx.wg.idle.lazy_build or
-// lx.wg.idle.build_max is set. A listen-mode endpoint is never lazy — inbound peers
-// connect without a dial to build it. A build without with_lx_idle_suspend
+// lx.wg.idle.build_max is set. A listen-mode endpoint has no part in either:
+// inbound peers connect without a dial to build it, so it is always built, and a
+// slot it held could never be taken back. A build without with_lx_idle_suspend
 // ignores both keys with the rest of lx.wg.idle (SPEC 098 §3): the endpoint is
 // built at start and there is no budget.
 func (w *Endpoint) initLazyBuild(ctx context.Context, options option.WireGuardEndpointOptions) {
-	if !lazyBuildSupported {
+	if !lazyBuildSupported || options.ListenPort != 0 {
 		return
 	}
 	wg := service.PtrFromContext[option.LXResolved](ctx).WGOrZero()
-	w.lazy = wg.LazyBuild && options.ListenPort == 0
+	w.lazy = wg.LazyBuild
 	if !wg.LazyBuild && wg.BuildMax <= 0 {
 		return
 	}
@@ -126,7 +127,7 @@ func (w *Endpoint) fallAsleepLocked(busy func() bool) bool {
 	}
 	w.sleepSince.Store(time.Now().UnixNano()) // SPEC 020 — the teardown clock starts here
 	w.started.Store(false)
-	w.endpoint.Suspend() // device.Down(): recv-workers exit, their buffers are freed
+	w.tunnel.Suspend()
 	return true
 }
 
@@ -150,10 +151,10 @@ const (
 // idleSuspendTransferThreshold bytes since the budget's previous sample of this
 // endpoint. The sample is taken here, so each call opens a new window.
 func (w *Endpoint) liveFlowsLocked() evictionVerdict {
-	if w.dialsInFlight.Load() > 0 || w.endpoint.ActiveTCPFlows() > 0 {
+	if w.dialsInFlight.Load() > 0 || w.tunnel.ActiveTCPFlows() > 0 {
 		return evictionRefused
 	}
-	sum := w.endpoint.TransferTotals()
+	sum := w.tunnel.TransferTotals()
 	delta := sum - w.budgetTransferSum // uint64 wrap on anomaly → huge delta → live
 	w.budgetTransferSum = sum
 	if delta >= idleSuspendTransferThreshold {
@@ -197,7 +198,7 @@ func (w *Endpoint) TeardownForBudget() evictionVerdict {
 		return evictionRefused
 	}
 	w.torndown.Store(true)
-	w.endpoint.Teardown()
+	w.tunnel.Teardown()
 	w.logger.Info("lx idle: teardown ", w.Tag(), " by=budget")
 	w.budget.Release(w)
 	return evictionDone

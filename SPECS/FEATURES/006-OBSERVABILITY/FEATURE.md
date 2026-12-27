@@ -86,6 +86,7 @@ The table names the gRPC methods; the methods of the libbox client are described
 | `TailscaleLogin` | Login of a Tailscale node with a new auth key without restarting the core; an empty key starts an interactive login with an AuthURL in the status. For a logged-in or disabled node the call is refused. A rejected key is visible in the backend state and the status warnings, as at start ([SPEC 149](../../TASKS/149-TAILSCALE_LOGIN_TOGGLE/SPEC.md)) |
 | `ClearDNSCache` | Clearing the DNS cache of the running core without the Clash API: the same as `/cache/dns/flush`; it does not touch FakeIP. libbox `ClearDNSCache()`, CLI `sing-box api dns clear-cache` ([SPEC 172](../../TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.md)) |
 | `StartConnectionTest` | An active check of a connection on behalf of a source through the whole pipeline of the core, see [below](#connection-check-startconnectiontest) |
+| `MatchRoute` | Which route rule the running core applies to a described connection, by which rule set, in which other sets the target lies and to which node it goes; nothing is connected to ([MatchRoute](../../TASKS/139-CONNECTION_TEST/SPEC.md#37-matchroute-which-rule-applies)) |
 | `StartSTUNTest` | An upstream call. With an empty tag the test goes through the router and returns the same stages as the connection check ([SPEC 139](../../TASKS/139-CONNECTION_TEST/SPEC.md), §3.5) |
 | `StartNetworkQualityTest` | An upstream call. With an empty tag every connection of the test follows the routing rules, in upstream it goes through `route.final` ([SPEC 139](../../TASKS/139-CONNECTION_TEST/SPEC.md), §3.6) |
 | `SetImpair` · `ScheduleImpair` · `GetImpairStatus` | Control of a test `impair` node: one change of its link now, a replacement of its schedule (an empty one returns the link from the config), its running state — see [IMPAIR](../020-IMPAIR/FEATURE.md); only in a build with `with_lx_impair` |
@@ -122,10 +123,10 @@ Every endpoint type has its own unary status request; `GetOutbounds` stays a lis
 
 | Field | Meaning |
 |------|-------|
-| Path | What magicsock chose: direct, peer relay, DERP (the node has sent to the peer at least once) or none. `direct` on an idle peer is normal: the path is chosen, there is no traffic |
+| Path | Where the next packet would go: direct, peer relay, DERP (the node has sent to the peer at least once) or none. An idle peer goes from `direct` to `DERP` about a minute after the traffic: the direct path is looked for again with the next packet |
 | Address, relay, DERP region | The path details; the home region is given on any path, empty while unknown |
 | Handshake | `0` — never happened |
-| Warnings (`health`) | What prevents the backend from working: no DERP, exit node offline; empty = healthy |
+| Warnings (`health`) | What is in the way: messages of the control server, an exit node that cannot be used, a failed Tailnet Lock check; empty = healthy. A rejected auth key is not there: the state is `NeedsLogin`, the cause is in the log |
 | Freshness | In a request — as of the call; in the stream — as of the last event. A path change is not an event, there is no tick in the stream |
 
 ### Connection fields
@@ -262,13 +263,13 @@ a separate network port.
 | [099 — GETURL_NAIVE_NIL_REMOTEADDR_PANIC](../../TASKS/099-GETURL_NAIVE_NIL_REMOTEADDR_PANIC/SPEC.md) | The probe killed the process on a naive node: a cronet-go conn with no address, `RemoteAddr().String()` on nil | D |
 | [114 — WG_PEER_STATUS](../../TASKS/114-WG_PEER_STATUS/SPEC.md) | A consolidated task (2026-12-08): the status of WG/AWG peers and the peer session; the next two rows are its records in HISTORY.md | D |
 | [114 — WG_PEER_STATUS](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-114) | `GetWireGuardStatus(tag)`: the state of the device and of every WG/AWG peer; CLI `api peers`; [scenarios for clients](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-114-consumers) | D |
-| [145 — WG_PEER_SESSION_STATUS](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-145) | The WG/AWG peer status by sessions: after enabling, wake-up or a network pause the handshake of the previous session is not given; `sessionRxBytes`/`sessionTxBytes` next to the device total | D |
+| [145 — WG_PEER_SESSION_STATUS](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-145) | The WG/AWG peer status by sessions: after enabling, wake-up or a network pause the handshake of the previous session is given only while its keys are valid (180 s); `sessionRxBytes`/`sessionTxBytes` next to the device total | D |
 | [148 — OOM_KILLER_RUNTIME_MEMORY](../../TASKS/148-OOM_KILLER_RUNTIME_MEMORY/SPEC.md) | The oom-killer limit by Go runtime memory (the `runtime_limit` mode by the `SetupOptions` flag), runtime memory in `Status` next to RSS; closes [#62](https://github.com/Leadaxe/sing-box-lx/issues/62) | D |
 | [115 — TAILSCALE_PEER_PATH_STATUS](../../TASKS/115-TAILSCALE_PEER_PATH_STATUS/SPEC.md) | `GetTailscaleStatus(tag)`: the path to every Tailscale peer (direct / peer relay / DERP), handshake, `health`; CLI `api tailscale peers`; [scenarios for clients](../../TASKS/115-TAILSCALE_PEER_PATH_STATUS/CONSUMERS.md) | D |
 | [149 — TAILSCALE_LOGIN_TOGGLE](../../TASKS/149-TAILSCALE_LOGIN_TOGGLE/SPEC.md) | `TailscaleLogin(tag, authKey)` without restarting the core, and disabling/enabling a Tailscale node via `SetEndpointEnabled`: `WantRunning`, dials refused, not persisted; the `disable_taildrop` key and `senderID` on a received Taildrop file (§4) | D (§4 — I) |
 | [172 — CLEAR_DNS_CACHE_RPC](../../TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.md) | `ClearDNSCache`: clearing the DNS cache by a gRPC call for a core without `clash_api` (the launcher in daemon mode) | I |
 | [174 — RULE_SET_INSPECT](../../TASKS/174-RULE_SET_INSPECT/SPEC.md) | libbox `InspectRuleSet`: a summary of a rule set for the viewer window in L×Box — counters, a tree with truncated lists, the verdict "flat or composite"; memory no higher than an ordinary load of the set | I |
-| [139 — CONNECTION_TEST](../../TASKS/139-CONNECTION_TEST/SPEC.md) | `StartConnectionTest`: an active connection check through the whole pipeline on behalf of a source, a stream of stages with nesting, the root cause, conclusions with levels; the STUN test through the router | D |
+| [139 — CONNECTION_TEST](../../TASKS/139-CONNECTION_TEST/SPEC.md) | `StartConnectionTest`: an active connection check through the whole pipeline on behalf of a source, a stream of stages with nesting, the root cause, conclusions with levels; the STUN test through the router; `MatchRoute`: the rule and the rule set for a described connection | D |
 | [189 — REFUSED_CONNECTIONS](../../TASKS/189-REFUSED_CONNECTIONS/SPEC.md) | The 1.15 line, released in `v1.15.0-lx.1-rc.6`: refused connections and DNS queries in the connection stream, for the clients that ask | I |
 | [167 — RULE_MATCH_COUNTERS](../../TASKS/167-RULE_MATCH_COUNTERS/SPEC.md) | Hit counters of route and DNS rules and the final in `GetRules`: the index in its config list, the number of matches since the core started, traffic by the routing rule | I |
 | [192 — PLATFORM_LOG_ENTRY](../../TASKS/192-PLATFORM_LOG_ENTRY/SPEC.md) | A log line as an object for a receiver that asks and for every `SubscribeLog` subscriber: time, level, tag, connection number, message | I |

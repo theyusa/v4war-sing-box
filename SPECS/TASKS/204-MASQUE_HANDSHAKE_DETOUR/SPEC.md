@@ -7,7 +7,7 @@
 | Field | Value |
 |-------|-------|
 | Type | F (feature) — a WARP node over HTTP/3 opens its connection through another node and then carries the traffic directly; the exit country is the one of that other node |
-| Status | S (specified) — the code is in the branch `lx-1.15-handshake-detour`, not released; checked on the board against a live WARP on 2026-12-24 ([ALGORITHM](ALGORITHM.md), section 8) |
+| Status | S (specified) — the code is in `lx-1.15`, released since `v1.15.0-lx.1-rc.10`, O15 since `rc.11`, O17 since `rc.14`; checked on the board against a live WARP on 2026-12-24 and 2026-12-27 ([ALGORITHM](ALGORITHM.md), section 8) |
 | Source | the owner's decision of 2026-12-24 ([HISTORY](HISTORY.md)); the idea is `--handshake-via` of [Aether](https://github.com/CluvexStudio/Aether/wiki/Exit-country) |
 | Logic | [ALGORITHM.md](ALGORITHM.md) is the source of truth for the rules; this file retells them |
 | Lines | 1.15 only (the `masque-client` endpoint) |
@@ -51,20 +51,25 @@ On every opening of the tunnel the endpoint:
 1. opens a temporary tunnel to the same server over HTTP/2 through the helper, with the same
    credentials;
 2. opens its own connection over HTTP/3 inside that temporary tunnel and asks for the tunnel;
-3. waits up to 1 s for the first large packet of WARP, moves this connection to the direct line
-   and waits there for the answer to a DNS query sent through the tunnel (`cloudflare.com` to
+3. waits up to 1 s for the first large packet of WARP, makes a handshake with the same server on the direct line
+   (below), moves this connection there and waits for the answer to a DNS query sent through the tunnel (`cloudflare.com` to
    `1.1.1.1`);
-4. closes the temporary tunnel and waits up to 1 s for a large packet of WARP on the direct line. It
+4. closes the temporary tunnel and checks with the same query that WARP has verified the new address of the
+   connection. Until then WARP sends next to nothing to it. Not verified: the tunnel is opened again at once, at
+   most twice, then taken as it is;
+5. waits up to 1 s for a large packet of WARP on the direct line. It
    came: the tunnel is open and carries traffic. It did not: the direct line does not pass large
    packets. The endpoint remembers that, closes the connection and opens the tunnel once more, at once
-   and in the narrow mode: no large packets, no waits of steps 3 and 4. When the packet of step 3 did
-   not come, step 4 has no wait either, and nothing is remembered.
+   and in the narrow mode: no large packets, no waits of steps 3 and 5. When the packet of step 3 did
+   not come, step 5 has no wait either, and nothing is remembered.
 
 The narrow mode holds for 1 hour or until the network changes, then the next opening tries the usual way
 again. Until the tunnel is open `state` is `connecting` and no traffic goes.
 
 Until the tunnel was open it took 1.00 s with a helper in Italy (1.13 s at worst) on an ordinary line,
-against 0.26 s without the key; with a helper in the USA 2–3 s. On a line that does not pass large
+against 0.26 s without the key; with a helper in the USA 2–3 s. The handshake
+on the direct line came after these numbers and adds one round trip to WARP: 130 ms at the median on the board, 65 ms on a
+network with a filter. On a line that does not pass large
 packets the first opening after a network change, and the first after the hour, is two openings: 3.12 s
 (9.61 s at worst) against 0.28 s. The helper is used only for that time. An opening happens at the start, after a break,
 after a network change and every time the endpoint wakes from sleep, so the helper has to stay
@@ -76,10 +81,25 @@ reachable.
   retries by the usual rule, 1 s doubling to 1 min. In a urltest group the other nodes are used.
 - **A jump server that goes by the name.** Some proxy servers read the server name of the TLS handshake and
   go to it instead of the address of WARP. `lx.sniff_guard`, when it is on, guards the temporary tunnel as
-  any node through that server. Two of the three tries of an opening cut the ClientHello, and once a cut one
+  any node through that server. All the tries of an opening but one cut the ClientHello, and once a cut one
   has passed, the next openings begin with it (ALGORITHM, O15).
+- **A handshake on the direct line before the move.** Some networks lose a UDP flow whose beginning they have not
+  seen, and the moved connection is such a flow: the tunnel opened there and was silent from the first request on. So the
+  endpoint first makes a whole QUIC handshake with the same server and `tls.server_name` from the port the
+  connection moves to, without the client certificate, and leaves it without a word. It takes at most 0.4 s. When it
+  fails, the connection moves all the same, on the same port. `handshake_detour_warmup`: `false` turns the handshake off, and the move is as
+  it was without it; absent or `true`, it is made. The key means nothing without `handshake_detour`. `lx.sniff_guard` does not
+  affect the handshake ([ALGORITHM](ALGORITHM.md), C8 and O17).
 - **HTTP/3 only.** With the key the endpoint does not go to HTTP/2 or HTTP/1.1.
-- **IPv4 only** for the address of the server; a domain is resolved to IPv4.
+- **The address of the server is IPv4 or IPv6.** The temporary tunnel and the direct line are of its family, so with
+  an IPv6 one both the jump server and the direct line have to pass IPv6, and the endpoint needs an IPv6 address
+  in `address`. A domain is resolved to IPv4, and to IPv6 when there is no IPv4 address. Of the
+  addresses tried on the board `2606:4700:103::2` and `2606:4700:104::2` open the tunnel, port 443; `2606:4700:103::3`
+  answers with the certificate of another server, `2606:4700:102::2` refuses the registration. TCP over IPv6 uses small
+  segments with such a server, and UDP over IPv6 with packets of 1300 bytes did not pass on the board, 1252 did.
+- **Over IPv6 the first move fails in 5 to 25 openings of 100**, on the board; the cause is not known. WARP answers once and goes
+  silent. The endpoint opens the tunnel again by itself, which costs about 2.4 s. An opening without that takes 3.1 s from the
+  start of the process, over IPv4 2.8 s.
 - A chain does not put a `detour` on an endpoint with the key and names it in its list of
   changes as left out.
 - The temporary tunnel is not a node: it has no tag and is seen in no group, status or check.
@@ -89,15 +109,20 @@ reachable.
 - Without the key nothing changes.
 
 Load errors: the tag names nothing; the helper is the endpoint itself or goes through it;
-`detour` on the same endpoint; `version` 1 or 2; `server` is an IPv6 literal; the endpoint has
+`detour` on the same endpoint; `version` 1 or 2; `server` is an IPv6 literal without an IPv6 address in `address`; the endpoint has
 no `profile: cloudflare`.
 
 ## Limits
 
 - **Checked from one home line.** Aether says the helper has to reach the same Cloudflare
   location as the person's line. From the board it did not: the line reaches WARP in Marseille,
-  and helpers of nine other locations worked. Other providers, other countries and a mobile
-  network are not checked.
+  and helpers of nine other locations worked. Two more
+  networks, a mobile and a wired one, both with a filter that lost the moved connection: with the handshake on the direct
+  line the tunnel works there. Hours of work on them and other providers are not checked.
+- **A network that blocks WARP by the name.** There the handshake may spoil a line on which the move would have passed
+  without it. Another `tls.server_name` helps, or `handshake_detour_warmup`: `false`. No such case has been seen.
+- **What the network sees on the direct line** is an ordinary beginning of a QUIC connection to the server, with
+  the name of `tls.server_name`. Without the handshake there is no beginning and no name.
 - **The traffic goes to the helper's country inside Cloudflare.** A far helper is slower:
   10 MB took 1.5–1.8 s without the key, 1.7–2.0 s with a helper in Europe and 3.7–4.3 s with one
   in the USA.
@@ -108,10 +133,12 @@ no `profile: cloudflare`.
   before the move and a large datagram on the direct line after it. In the narrow mode, and when
   the packet of WARP did not come in 1 s, the segments stay small until the end of the connection,
   and UDP over IPv6 with large datagrams does not pass.
-- **The narrow mode lasts an hour.** On an ordinary line one lost datagram is enough to turn it on: the
-  server sends the only large one once, so it is lost as often as any other on that line. With 20% of
-  losses 6 openings of 30 went to the narrow mode. The price is one more opening and an hour without large
+- **The narrow mode lasts an hour.** On an ordinary line the loss of the large datagram turns it on, and so does
+  a second without any reply right after the move, as when Wi-Fi drops out. The price is one more opening and an hour without large
   packets.
+- **On a line with losses an opening takes longer.** With 20% of losses every third one is made again: WARP has not
+  verified the new address. On the board the tunnel was open 3.6 s after the start of the process, in one
+  opening of ten after 6.8 s and more; 3.2 and 4.6 s without the check, which left 2 tunnels of 60 silent for 9 s and more.
 - In the narrow mode the move was not confirmed at the first try in 3 openings of 210; the tunnel came up
   at the third opening, 9.6–10.8 s after the start.
 - The config the core prints with `GetEffectiveConfig` does not load back with the key: the
@@ -120,8 +147,10 @@ no `profile: cloudflare`.
 - An `on_demand` helper is kept awake while the endpoint with the key exists.
 - **What the core sends by itself.** During the move, a DNS query for `cloudflare.com`, type A,
   to `1.1.1.1` through the tunnel: one at once and one every 450 ms until the answer, at most
-  12 per opening. The answers do not reach the applications; the source ports are 20000–31999,
-  apart from the ports of connections.
+  12 per opening, and after the move for the check of the address, one or two, on a line with losses
+  several within a second. The answers do not reach the applications; the source ports are 20000–31999,
+  apart from the ports of connections. On the direct line, one QUIC handshake at every opening, unless it is turned off: a few datagrams
+  of up to 1200 bytes.
 - The behaviour belongs to Cloudflare and may change without notice. Then the node fails or the
   country becomes the person's own; the core does not check the country.
 - A helper that needs this endpoint, a `detour` together with the key, Psiphon or any built-in
@@ -139,15 +168,23 @@ is `up`. A failed opening is in `lastError` with the texts below.
 | `handshake through <tag>: large packet of WARP before the move: <true or false>, waited <N> ms` | DEBUG |
 | `handshake through <tag>: opening for a narrow line, no wait for the large packet of WARP`, instead of the line above | DEBUG |
 | `handshake through <tag> done, moving to the direct line` | DEBUG |
+| `handshake on the direct line before the move done in <N> ms`, with `, with a wrong certificate of the server: <error>` when it is not the one of the config | INFO |
+| `handshake on the direct line before the move failed after <N> ms, moving without it: <error>` | INFO |
+| `handshake on the direct line before the move not made: <cause>`, with ECH for one | DEBUG |
 | `moved to the direct line, <local> -> <server>` | INFO |
 | `large datagram on the direct line: <N> bytes, <N> ms after the move began`, the first five of a connection | DEBUG |
+| `the large packet of WARP was acknowledged before the move, TCP over IPv6 keeps small segments` | DEBUG |
 | `path carries full-size packets, new TCP connections over IPv6 use them`, as in [197](../197-MASQUE_PATH_PROBE/SPEC.md) | DEBUG |
 | `the direct line carries no large datagrams, reopening for a narrow line; remembered for 1h` | INFO |
+| `the server has gone silent on the direct line, reopening`, IPv6 only | INFO |
+| `the server has not verified the address of the direct line, reopening, smallest datagram N bytes`, or `, no datagram came` | INFO |
+| `the server has not verified the address of the direct line, the tunnel is opened as it is`, with the same end, after two openings more or when less than 5 s are left for the next one | WARN |
 | `the memory of the narrow direct line is over: 1h has passed`, at the next opening | DEBUG |
 | `the memory of the narrow direct line is over: the network changed` | DEBUG |
 | `handshake detour <tag>: <cause>` — the helper or the temporary tunnel | ERROR, as any failed opening |
 | `handshake through <tag>: <cause>` | ERROR |
 | `move to the direct line: no answer; UDP to the server may be blocked` | ERROR |
+| `move to the direct line: the server went silent after the first answer` — IPv6 only, the third time in a row | ERROR |
 | `move to the direct line: <cause>` — the socket could not be bound or the connection broke | ERROR |
 
 The causes the core words itself; any other is the error of the helper, of TLS or of QUIC as it is:
@@ -156,10 +193,12 @@ The causes the core words itself; any other is the error of the helper, of TLS o
 |---|---|
 | `handshake detour <tag>: the temporary tunnel did not open in time` | the deadline of the opening ended: the helper is silent |
 | `handshake detour <tag>: the temporary tunnel broke: <error>` | it ended before the move |
-| `handshake detour <tag>: the server that answered is not WARP, 3 tries: <error>` | O2 |
+| `handshake detour <tag>: the server that answered is not WARP, 6 tries: <error>` | O2 |
 | `handshake detour <tag>: the tunnel has no IPv4 address` | O3 |
-| `handshake detour <tag>: the server has no IPv4 address: <domain>` | C4 |
-| `handshake detour <tag>: resolve the server: <error>` | C4 |
+| `handshake detour <tag>: the tunnel has no IPv6 address for the server <address>` | O3, the domain has IPv6 addresses only |
+| `handshake detour <tag>: <error>; the server address is IPv6, the jump server has to support IPv6` | the temporary tunnel to a server on IPv6 did not open |
+| `handshake detour <tag>: the server has no IPv4 or IPv6 address: <domain>` | C4 |
+| `handshake detour <tag>: resolve the server: <error>` | C4, the lookup failed |
 | `handshake through <tag>: the server did not answer in time` | the deadline of the opening ended inside the temporary tunnel |
 
 ## Acceptance
@@ -175,7 +214,7 @@ The causes the core words itself; any other is the error of the helper, of TLS o
 5. Sleep and wake, a network change, also in the middle of an opening: a new opening goes
    through the helper again.
 6. The helper accepts the connection and says nothing: the opening fails at its deadline. A
-   server that is not WARP answers the temporary tunnel: it is opened again, up to 3 tries.
+   server that is not WARP answers the temporary tunnel: it is opened again, up to 6 tries.
 7. A large datagram before the move and one on the direct line after it: the tunnel is open, full MSS.
    Only the first: no traffic, a second opening at once in the narrow mode, small MSS, the INFO line.
    Only the second: open without the check, small MSS until the end of the connection. The next opening
@@ -195,6 +234,13 @@ The causes the core words itself; any other is the error of the helper, of TLS o
     IPv6; every opening went to the narrow mode, as it should.
 12. On the board, an ordinary line with 20% of losses: the share of openings that went to the narrow mode
     is written down as a number. Result: 6 of 30; without losses 0 of 20.
+13. Loopback, O17: the server sees a new port begin with an Initial packet and a whole handshake, then the main
+    connection; nothing of that handshake leaves after its end, and its late datagrams prove nothing. Its packets are of
+    1200 bytes at most. A network that loses a flow without a beginning: the tunnel opens; with the
+    handshake lost it is F3, and the next opening works. A handshake without an answer: the move passes on the same
+    port. Turned off: the direct line begins with the main connection.
+14. On the board, O17: the country, the time of an opening and 30 minutes of work with the handshake and without it. Result:
+    ALGORITHM, section 8.
 
 ## Related
 

@@ -788,18 +788,22 @@ Outbound `masque` линии 1.14 с `lx-1.15` удалён (решение вл
 2. Профиль подставляет ключи из таблицы ниже. Версию HTTP он не трогает: действует
    апстримное умолчание.
 3. Ключ, написанный в конфиге, сильнее; профиль заполняет только незаданное, `headers` — каждый
-   заголовок отдельно, регистр имени не важен. `tls.enabled` включается всегда.
+   заголовок отдельно, регистр имени не важен. `tls.enabled` и `disable_capsule_context_id`
+   включаются всегда: ключи булевы, и явный `false` не отличить от отсутствия ключа.
 4. Ошибки загрузки: `profile` без `private_key`, `public_key` или `address` (адреса WARP выдаёт при
    регистрации и не присылает); `private_key` или `public_key` без `profile`; `private_key` вместе с
    клиентским сертификатом или ключом в `tls` (`client_certificate`, `client_key` или их `_path`);
    `public_key` вместе с `tls.certificate_public_key_sha256`; `profile` вместе с `version: 1`, туннеля
    поверх HTTP/1.1 у WARP нет (§12): «masque profile cloudflare has no HTTP/1.1 tunnel: use version 3 or 2».
-5. Узел, заданный апстримными ключами целиком, работает как раньше.
+5. Узел, заданный апстримными ключами целиком, работает как раньше. До 2026-12-24 один из них
+   назывался у апстрима `capsule_include_context_id` и имел обратный смысл. Прежнее имя — ошибка
+   загрузки, которая говорит, что писать: `disable_capsule_context_id: true` вместо `false`, а вместо
+   `true` — убрать ключ (`option/renamed_keys_lx.go`).
 
 | Апстримный ключ | Что ставит профиль |
 |---|---|
 | `protocol` | `cf-connect-ip` |
-| `capsule_include_context_id` | `false` |
+| `disable_capsule_context_id` | `true` |
 | `http2_connect_mode` | `plain` |
 | `mtu` | `1300`, на h3 и на h2 (решение владельца 2026-12-22, [196](../196-MASQUE_H3_MTU_LIMIT/SPEC.ru.md#ipv6-через-warp-только-целые-пакеты)). Без профиля остаются апстримные 1280 |
 | `keep_alive_period` | `30s`, на h3 и на h2 (решение владельца 2026-12-20: «у наших же клиентов работает» — с ним живёт outbound `masque`). Без профиля остаются апстримные 10 с |
@@ -841,7 +845,7 @@ Outbound `masque` линии 1.14 с `lx-1.15` удалён (решение вл
   },
   "headers": { "Host": "cloudflareaccess.com", "Cf-Connect-Proto": "cf-connect-ip", "Pq-Enabled": "false" },
   "protocol": "cf-connect-ip",
-  "capsule_include_context_id": false,
+  "disable_capsule_context_id": true,
   "http2_connect_mode": "plain",
   "keep_alive_period": "30s",
   "address": ["172.16.0.2/32", "<IPv6 регистрации>/128"],
@@ -1070,4 +1074,5 @@ Endpoint `masque-client` поднимает туннель фоном: на ст
 Код: окно — `common/lxready`; в каждом узле `ready_wait_lx.go` и одна помеченная вставка в начале `waitReady`
 (`client.go`; у `sstp-client` — `waitForTunnel`). Окно привязано к endpoint'у без поля в его структуре. Тесты:
 `common/lxready/wait_test.go` и `ready_wait_lx_test.go` в `protocol/openvpn`, `protocol/openconnect`,
-`protocol/sstp`, `protocol/ikev2`.
+`protocol/sstp`, `protocol/ikev2`. На линии 1.14 то же окно у `openvpn-client` и `openconnect` с
+`v1.14.11-lx.61`; там оно стоит в `DialContext` и `ListenPacketWithDestination`, по две вставки на узел.

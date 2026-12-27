@@ -788,19 +788,24 @@ key, the same as for the `masque` outbound. Rules:
 2. The profile fills in the keys of the table below. It does not touch the HTTP version:
    upstream's default applies.
 3. A key written in the config wins; the profile fills in only what is not set, `headers` — each
-   header on its own, whatever the case of its name. `tls.enabled` is always turned on.
+   header on its own, whatever the case of its name. `tls.enabled` and
+   `disable_capsule_context_id` are always turned on: they are booleans, and an explicit `false`
+   cannot be told apart from an absent key.
 4. Load errors: `profile` without `private_key`, `public_key` or `address` (WARP assigns the
    addresses at registration and does not send them); `private_key` or `public_key` without
    `profile`; `private_key` with a client certificate or key in `tls` (`client_certificate`,
    `client_key` or their `_path`); `public_key` with `tls.certificate_public_key_sha256`; `profile`
    with `version: 1`, WARP has no tunnel over HTTP/1.1 (§12): "masque profile cloudflare has no
    HTTP/1.1 tunnel: use version 3 or 2".
-5. A node written with upstream keys in full works as before.
+5. A node written with upstream keys in full works as before. Until 2026-12-24 upstream called one of
+   them `capsule_include_context_id`, with the opposite meaning. The old name is a load error that says
+   what to write: `disable_capsule_context_id: true` instead of `false`, and no key instead of `true`
+   (`option/renamed_keys_lx.go`).
 
 | Upstream key | What the profile sets |
 |---|---|
 | `protocol` | `cf-connect-ip` |
-| `capsule_include_context_id` | `false` |
+| `disable_capsule_context_id` | `true` |
 | `http2_connect_mode` | `plain` |
 | `mtu` | `1300`, on h3 and h2 (the owner's decision 2026-12-22, [196](../196-MASQUE_H3_MTU_LIMIT/SPEC.md#ipv6-through-warp-only-whole-packets)). Without the profile upstream's 1280 stays |
 | `keep_alive_period` | `30s`, on h3 and h2 (the owner's decision 2026-12-20: the `masque` outbound runs with it on the clients). Without the profile upstream's 10 s stay |
@@ -842,7 +847,7 @@ above and compares it with this sample, in both languages. Secrets omitted:
   },
   "headers": { "Host": "cloudflareaccess.com", "Cf-Connect-Proto": "cf-connect-ip", "Pq-Enabled": "false" },
   "protocol": "cf-connect-ip",
-  "capsule_include_context_id": false,
+  "disable_capsule_context_id": true,
   "http2_connect_mode": "plain",
   "keep_alive_period": "30s",
   "address": ["172.16.0.2/32", "<registration IPv6>/128"],
@@ -1081,4 +1086,5 @@ not from the drop itself, and with a dead server the first connection after the 
 Code: the window is `common/lxready`; in each node `ready_wait_lx.go` and one marked insert at the top of `waitReady`
 (`client.go`; in `sstp-client` — `waitForTunnel`). The window is tied to the endpoint without a field in its struct.
 Tests: `common/lxready/wait_test.go` and `ready_wait_lx_test.go` in `protocol/openvpn`, `protocol/openconnect`,
-`protocol/sstp`, `protocol/ikev2`.
+`protocol/sstp`, `protocol/ikev2`. The 1.14 line has the same window for `openvpn-client` and `openconnect` since
+`v1.14.11-lx.61`; there it stands in `DialContext` and `ListenPacketWithDestination`, two inserts per node.

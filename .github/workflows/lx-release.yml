@@ -656,6 +656,19 @@ jobs:
       - name: Setup OpenJDK 17
         run: sudo apt-get update && sudo apt-get install -y openjdk-17-jdk-headless
 
+      # The runner image brings a Kotlin of its own and changes it without notice;
+      # sing-ffi looks at KOTLIN_HOME and PATH.
+      - name: Kotlin compiler pin (kotlin.version)
+        run: |
+          make -f Makefile.lx lx-kotlinc
+          echo "KOTLIN_HOME=$PWD/build/kotlin/kotlinc" >> "$GITHUB_ENV"
+          echo "$PWD/build/kotlin/kotlinc/bin" >> "$GITHUB_PATH"
+      - name: Verify the Kotlin compiler
+        run: |
+          got="$(kotlinc -version 2>&1)"
+          echo "$got"
+          case "$got" in *"kotlinc-jvm $(cat kotlin.version) "*) ;; *) exit 1 ;; esac
+
       - name: Resolve version
         id: ver
         run: |
@@ -730,6 +743,22 @@ jobs:
           git remote add upstream https://github.com/SagerNet/sing-box.git 2>/dev/null || true
           git fetch --no-tags upstream 'refs/tags/v*:refs/tags/v*' 2>/dev/null || true
           BASE="$(git describe --tags --match 'v*' --exclude 'v*-lx*' --abbrev=0 HEAD 2>/dev/null || true)"
+          # Upstream force-pushes `testing`: a later tag may then point at a rewritten commit that
+          # is not our ancestor, although the same change is merged (rc.12 and rc.13 of the 1.15
+          # line reported beta.4 while carrying beta.6). A rewrite keeps the author date and the
+          # subject, so take the newest tag of the same X.Y whose commit is in our history by that
+          # pair. The suffix order puts vX.Y.Z above its own prereleases.
+          if [ -n "$BASE" ]; then
+            git log --format='%at %s' HEAD > "$RUNNER_TEMP/upstream-subjects"
+            for T in $(git -c versionsort.suffix=-alpha -c versionsort.suffix=-beta -c versionsort.suffix=-rc \
+                tag --list "$(echo "$BASE" | cut -d. -f1,2).*" --sort=-v:refname | grep -v -e '-lx'); do
+              if [ "$T" = "$BASE" ]; then break; fi
+              if grep -qxF -e "$(git log -1 --format='%at %s' "$T")" "$RUNNER_TEMP/upstream-subjects"; then
+                BASE="$T"
+                break
+              fi
+            done
+          fi
           if [ -z "$BASE" ]; then
             BASE="$(git log --grep='Merge' --pretty=%s | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?' | head -1)"
           fi
@@ -806,6 +835,7 @@ jobs:
           - **XHTTP** transport (\`with_xhttp\`) — Xray-compatible "splithttp", composes with Reality; modes \`auto\`, \`packet-up\`, \`stream-up\` and \`stream-one\`.
           - **CommandClient extensions** (\`with_lx_command\`) — native libbox gRPC parity for the Clash API dropped from the **Android AAR**: URLTestOutbound, GetRules, GetGroups/GetOutbounds, Connection.Detour, SubscribeDNSQueries. (Desktop/CLI binaries keep \`with_clash_api\` for external dashboards.)
           - **Tailscale** (\`with_tailscale\`) — upstream \`tailscale\` endpoint, DNS transport and DERP service, in the desktop and router binaries **and in the Android AAR** (there with upstream's \`ts_omit_*\` trims).
+          - **NetBird** (\`with_netbird\`) — upstream \`netbird\` endpoint and DNS server, in every build.
 
           Desktop binary build tags: \`$(make -f Makefile.lx -s lx-print-tags)\`
 

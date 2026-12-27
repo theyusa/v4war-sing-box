@@ -86,6 +86,7 @@
 | `TailscaleLogin` | Вход Tailscale-узла с новым auth key без перезапуска ядра; пустой ключ начинает интерактивный вход с AuthURL в статусе. Для залогиненного или выключенного узла вызов отвечает отказом. Отвергнутый ключ виден в состоянии бэкенда и предупреждениях статуса, как при старте ([SPEC 149](../../TASKS/149-TAILSCALE_LOGIN_TOGGLE/SPEC.ru.md)) |
 | `ClearDNSCache` | Очистка DNS-кэша запущенного ядра без Clash API: то же, что `/cache/dns/flush`; FakeIP не трогает. libbox `ClearDNSCache()`, CLI `sing-box api dns clear-cache` ([SPEC 172](../../TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.ru.md)) |
 | `StartConnectionTest` | Активная проверка соединения от имени источника через весь пайплайн ядра, см. [ниже](#проверка-соединения-startconnectiontest) |
+| `MatchRoute` | Какое правило маршрутизации запущенное ядро применит к описанному соединению, по какому набору, в каких ещё наборах лежит цель и в какой узел она уйдёт; соединения нет ([MatchRoute](../../TASKS/139-CONNECTION_TEST/SPEC.ru.md#37-matchroute-какое-правило-сработает)) |
 | `StartSTUNTest` | Апстримный вызов. С пустым тегом тест идёт через роутер и отдаёт те же стадии, что проверка соединения ([SPEC 139](../../TASKS/139-CONNECTION_TEST/SPEC.ru.md), §3.5) |
 | `StartNetworkQualityTest` | Апстримный вызов. С пустым тегом каждое соединение теста идёт по правилам маршрутизации, в апстриме — через `route.final` ([SPEC 139](../../TASKS/139-CONNECTION_TEST/SPEC.ru.md), §3.6) |
 | `SetImpair` · `ScheduleImpair` · `GetImpairStatus` | Управление тестовым узлом `impair`: одно изменение его линии сейчас, замена расписания (пустое возвращает линию из конфига), его текущее состояние — см. [IMPAIR](../020-IMPAIR/FEATURE.ru.md); только в сборке с `with_lx_impair` |
@@ -121,10 +122,10 @@
 
 | Поле | Смысл |
 |------|-------|
-| Путь | Что выбрал magicsock: direct, peer relay, DERP (узел хоть раз слал пиру) или нет пути. `direct` у idle-пира — нормально: путь выбран, трафика нет |
+| Путь | Куда пошёл бы следующий пакет: direct, peer relay, DERP (узел хоть раз слал пиру) или нет пути. Простаивающий пир примерно через минуту после трафика переходит с `direct` на `DERP`: прямой путь ищется заново со следующим пакетом |
 | Адрес, relay, DERP-регион | Детали пути; домашний регион отдаётся при любом пути, пуст пока неизвестен |
 | Хендшейк | `0` — не было |
-| Предупреждения (`health`) | Что мешает бэкенду работать: нет DERP, exit node offline; пусто = здоров |
+| Предупреждения (`health`) | Что мешает: сообщения сервера управления, непригодный exit node, непройденная проверка Tailnet Lock; пусто = здоров. Отвергнутого auth key здесь нет: состояние — `NeedsLogin`, причина — в логе |
 | Свежесть | В запросе — на момент вызова; в потоке — на момент последнего события. Смена пути — не событие, тика в потоке нет |
 
 ### Поля соединения
@@ -262,13 +263,13 @@
 | [099 — GETURL_NAIVE_NIL_REMOTEADDR_PANIC](../../TASKS/099-GETURL_NAIVE_NIL_REMOTEADDR_PANIC/SPEC.ru.md) | Пробник ронял процесс на naive-узле: conn cronet-go без адреса, `RemoteAddr().String()` на nil | D |
 | [114 — WG_PEER_STATUS](../../TASKS/114-WG_PEER_STATUS/SPEC.ru.md) | Сводная задача (2026-12-08): статус WG/AWG-пиров и сессии пира; две следующие строки — её записи в HISTORY.md | D |
 | [114 — WG_PEER_STATUS](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-114) | `GetWireGuardStatus(tag)`: состояние устройства и каждого пира WG/AWG; CLI `api peers`; [сценарии для клиентов](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-114-consumers) | D |
-| [145 — WG_PEER_SESSION_STATUS](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-145) | Статус пира WG/AWG по сессиям: после включения, пробуждения или паузы сети хендшейк прошлой сессии не отдаётся; `sessionRxBytes`/`sessionTxBytes` рядом с итогом устройства | D |
+| [145 — WG_PEER_SESSION_STATUS](../../TASKS/114-WG_PEER_STATUS/HISTORY.md#task-145) | Статус пира WG/AWG по сессиям: после включения, пробуждения или паузы сети хендшейк прошлой сессии отдаётся, только пока её ключи годны (180 с); `sessionRxBytes`/`sessionTxBytes` рядом с итогом устройства | D |
 | [148 — OOM_KILLER_RUNTIME_MEMORY](../../TASKS/148-OOM_KILLER_RUNTIME_MEMORY/SPEC.ru.md) | Лимит oom-killer по памяти Go-рантайма (режим `runtime_limit` по флагу `SetupOptions`), память рантайма в `Status` рядом с RSS; закрывает [#62](https://github.com/Leadaxe/sing-box-lx/issues/62) | D |
 | [115 — TAILSCALE_PEER_PATH_STATUS](../../TASKS/115-TAILSCALE_PEER_PATH_STATUS/SPEC.ru.md) | `GetTailscaleStatus(tag)`: путь к каждому пиру Tailscale (direct / peer relay / DERP), хендшейк, `health`; CLI `api tailscale peers`; [сценарии для клиентов](../../TASKS/115-TAILSCALE_PEER_PATH_STATUS/CONSUMERS.ru.md) | D |
 | [149 — TAILSCALE_LOGIN_TOGGLE](../../TASKS/149-TAILSCALE_LOGIN_TOGGLE/SPEC.ru.md) | `TailscaleLogin(tag, authKey)` без перезапуска ядра и выключение/включение Tailscale-узла через `SetEndpointEnabled`: `WantRunning`, отказ в дозвоне, не сохраняется; ключ `disable_taildrop` и `senderID` у полученного файла Taildrop (§4) | D (§4 — I) |
 | [172 — CLEAR_DNS_CACHE_RPC](../../TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.ru.md) | `ClearDNSCache`: очистка DNS-кэша вызовом gRPC для ядра без `clash_api` (лаунчер в режиме демона) | I |
 | [174 — RULE_SET_INSPECT](../../TASKS/174-RULE_SET_INSPECT/SPEC.ru.md) | libbox `InspectRuleSet`: сводка набора правил для окна просмотра в L×Box — счётчики, дерево с обрезанными списками, вердикт «плоский или составной»; память не выше обычной загрузки набора | I |
-| [139 — CONNECTION_TEST](../../TASKS/139-CONNECTION_TEST/SPEC.ru.md) | `StartConnectionTest`: активная проверка соединения через весь пайплайн от имени источника, поток стадий с вложенностью, корневая причина, выводы с уровнями; STUN-тест через роутер | D |
+| [139 — CONNECTION_TEST](../../TASKS/139-CONNECTION_TEST/SPEC.ru.md) | `StartConnectionTest`: активная проверка соединения через весь пайплайн от имени источника, поток стадий с вложенностью, корневая причина, выводы с уровнями; STUN-тест через роутер; `MatchRoute`: правило и набор для описанного соединения | D |
 | [189 — REFUSED_CONNECTIONS](../../TASKS/189-REFUSED_CONNECTIONS/SPEC.ru.md) | Линия 1.15, вышла в `v1.15.0-lx.1-rc.6`: отказанные соединения и DNS-запросы в потоке соединений для клиентов, которые попросили | I |
 | [167 — RULE_MATCH_COUNTERS](../../TASKS/167-RULE_MATCH_COUNTERS/SPEC.ru.md) | Счётчики срабатываний route- и DNS-правил и финала в `GetRules`: индекс в своём списке конфига, число совпадений с момента старта ядра, трафик по правилу маршрутизации | I |
 | [192 — PLATFORM_LOG_ENTRY](../../TASKS/192-PLATFORM_LOG_ENTRY/SPEC.ru.md) | Строка лога объектом для приёмника, который попросил, и для каждого подписчика `SubscribeLog`: время, уровень, тег, номер соединения, сообщение | I |

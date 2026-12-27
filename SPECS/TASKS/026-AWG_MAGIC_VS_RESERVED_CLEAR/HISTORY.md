@@ -1,5 +1,15 @@
 # HISTORY: 026 — AWG_MAGIC_VS_RESERVED_CLEAR
 
+## Таблица reserved читалась на приёме без замка (2026-12-22)
+
+**Было.** `hasReserved()` в `StdNetBind`, `WinRingBind` и `ClientBind` обходила таблицу reserved по адресам без блокировки, на каждый принятый пакет. Пишет в неё `SetReservedForEndpoint`; у пира с доменным адресом резолвер зовёт её при каждом рукопожатии. Обход, заставший запись, рантайм Go завершает через `fatal` («concurrent map iteration and map write»): перехватить нельзя, падает весь процесс. Задевало WARP по WireGuard с `reserved`, адресом пира в виде домена и без `detour`; `ClientBind` — только при нескольких пирах с `reserved`. В `WinRingBind` без замка шла и запись, и чтение на отправке. Нашла инспекция кода, полевых жалоб нет.
+
+**Стало.** Ответ «есть ненулевой reserved» хранит `atomic.Bool`: его выставляет `SetReservedForEndpoint` под замком таблицы, приём читает только его. В `WinRingBind` у таблицы появился замок, как в линии 1.15.
+
+**Тесты.** `TestStdNetBindReservedWriteWhileReceiving`, `TestClientBindReservedWriteWhileReceiving` под `-race`: до правки гонка, после — чисто. `WinRingBind` проверен сборкой под Windows, без теста.
+
+**Линия 1.15.** Дефекта нет: там приём ищет reserved по адресу источника под `reservedAccess.RLock` во всех трёх bind.
+
 ## Reserved портил декои и мусор AmneziaWG (2026-12-03)
 
 **Находка.** Эмулятор с настоящим WARP (сообщил AI PM): у WireGuard-узла с полями AWG (`i1 = <b 0xc0000000010811223344>`, `jc/jmin/jmax`) и `reserved` пакет `i1` уходил не дословно — байты 1–3 были заменены на reserved.
@@ -60,3 +70,19 @@
 - Гонку `c.conn` в `ClientBind.connect()` исправили заодно в `lx.9`: `conn` стал
   `atomic.Pointer[wireConn]`.
 - Гейт по эндпоинту-источнику не делали: смешанный WARP+AWG в одном бинде сочли нереалистичным.
+
+## Линия 1.15: штамп и обнуление — в слое AmneziaWG (2026-12-24)
+
+С переходом на `sing-wireguard` bind'ов на линии 1.15 нет, оба действия делает `transport/wireguard/link_lx.go`. Как было на
+1.15 с 2026-12-11 до этого дня:
+
+- Гейт на приёме — по эндпоинту-источнику: bind держал карту `reservedForEndpoint`, `ClientBind` вдобавок брал свой
+  `reserved`. Обнуляли в трёх местах форка (обёртка в `Open` у `StdNetBind`, `receiveIPv4` и `receiveIPv6` в
+  `bind_windows.go`) и в `ClientBind.receive`. Правило осталось тем же, отправителя
+  теперь узнаёт `reservedPeer`.
+- Дословную отправку пачки давал интерфейс `conn.VerbatimSender` (`SendVerbatim`) в форке, его реализовали `StdNetBind`,
+  `WinRingBind` и `ClientBind`. Bind не знал, где в датаграмме сообщение, и при паддинге штамповал паддинг, а при `H1..H4`
+  затирал заголовок; слой такие сообщения не штампует.
+
+Тесты той реализации: в форке `device/awg_stdnetbind_reserved_lx_test.go` и `device/lx_reserved_verbatim_test.go`; в ядре
+`transport/wireguard/awg_detour_clientbind_lx_test.go` и `client_bind_verbatim_lx_test.go`, на линии 1.15 их больше нет.

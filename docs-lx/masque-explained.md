@@ -20,6 +20,7 @@ Node keys and config examples are in [§7](#7-keys-and-examples). Error texts at
   - [1.2 CONNECT-IP, not CONNECT-UDP](#12-connect-ip-not-connect-udp)
   - [1.3 The core does not register the device](#13-the-core-does-not-register-the-device)
   - [1.4 With a profile it is WARP, without a profile it is an RFC server](#14-with-a-profile-it-is-warp-without-a-profile-it-is-an-rfc-server)
+  - [1.5 The exit country is the one the tunnel was opened from](#15-the-exit-country-is-the-one-the-tunnel-was-opened-from)
 - [2. What an intermediary sees](#2-what-an-intermediary-sees)
   - [2.1 SNI is a neutral popular host](#21-sni-is-a-neutral-popular-host)
   - [2.2 A relay with sniffing sends the tunnel to a foreign host](#22-a-relay-with-sniffing-sends-the-tunnel-to-a-foreign-host)
@@ -77,6 +78,63 @@ To connect to WARP, a device registers with Cloudflare and gets a key pair and a
 Without the `profile` key the endpoint behaves as upstream and expects a server per [RFC 9484](https://www.rfc-editor.org/rfc/rfc9484), for example the `masque-server` of the same sing-box: the `connect-ip` token, addresses assigned by the server, the certificate checked against the normal chain. Such a node does not connect to WARP.
 
 `profile: cloudflare` adapts the endpoint to WARP. It sets the `cf-connect-ip` token, plain CONNECT on HTTP/2, the request headers, a neutral SNI and a 30 s keepalive, and from the two registration keys it makes a client certificate and a server key pin. All of this uses ordinary upstream keys: the same node can be written with them in full, without the profile, and a key written in the config wins over the profile value. The full table of substitutions is in [lx-config §4](lx-config.md#what-the-cloudflare-profile-fills-in).
+
+### 1.5 The exit country is the one the tunnel was opened from
+
+WARP lets traffic out in the country you connected to it from. Turn WARP on at home, and sites see you in your own country. A `detour` through a server abroad helps, but then all the traffic goes through that server, at its speed and within its limits.
+
+WARP picks the country once, when the tunnel opens. The key `handshake_detour` builds on that: the node opens the tunnel through another node and then moves the ready connection to your direct line. The exit country stays that of the other node, and the traffic no longer goes through it.
+
+```jsonc
+{
+  "outbounds": [
+    { "type": "vless", "tag": "de-node", /* … */ }
+  ],
+  "endpoints": [
+    {
+      "type": "masque-client",
+      "tag": "warp",
+      "server": "162.159.198.2",
+      "server_port": 443,
+      "profile": "cloudflare",
+      "private_key": "<…>", "public_key": "<…>",
+      "address": ["172.16.0.2/32", "2606:4700:110:...::/128"],
+      "handshake_detour": "de-node"   // the tunnel is only opened through this node
+    }
+  ]
+}
+```
+
+The node the tunnel is opened through is called the jump server. `handshake_detour` takes the tag of any node or group of the same config that carries TCP. With a jump server in Germany, sites see you in Germany.
+
+**How the connection goes:**
+
+1. The node opens a connection to WARP through the jump server. WARP sees a German address and gives this connection an exit in Germany.
+2. On your direct line the node makes a second, ordinary handshake with WARP and drops it. It carries no traffic; it is there for the network, which sees a normal beginning of a connection.
+3. The first connection moves to the same direct line. WARP knows it by a number inside the packets, not by the address, so it does not break and the country stays.
+4. From then on all traffic goes directly, and the jump server is needed only for the next opening.
+
+**Why step 2.** Some networks, mobile and wired, cut a flow they have not seen begin. Without this step the connection comes to your line already open, and in such a network the tunnel is up but sites do not open. The step adds about 0.1 s to an opening, 0.4 s at most. If the handshake fails, the connection moves to the direct line all the same. The step is on by itself; `"handshake_detour_warmup": false` in the same node turns it off.
+
+**What the network sees.** The address of WARP and the name from `tls.server_name`, as with an ordinary WARP node. With `false` there is no name on the direct line: it went inside the connection to the jump server.
+
+What to know:
+
+- **The jump server is needed at every opening of the tunnel:** at start, after a break, after a network change and after sleep. Between openings it may be off.
+- **If the jump server is unavailable, there is no tunnel.** The core does not connect directly instead: you would exit in your own country without noticing. It retries by itself, with a pause from 1 s to 1 minute.
+- **The tunnel takes longer to open:** usually about 1 s instead of 0.3 s, 2–3 s through a server in the US. On a line that does not carry large packets it is about 3 s, about 10 s at worst.
+- **Only HTTP/3 works.** The direct line has to let UDP through to WARP: such a node does not fall back to HTTP/2.
+- **`detour` and `handshake_detour` do not go together:** the core does not load such a config. `detour` takes all the traffic through another node, `handshake_detour` only the opening.
+- **The farther the country, the slower:** inside Cloudflare the traffic goes there and back.
+- **Cloudflare chooses the exit country** and may change this rule. The core does not check the country.
+
+**If WARP with `handshake_detour` does not work,** go in this order:
+
+1. Remove `handshake_detour` and find a name in `tls.server_name` with which ordinary WARP opens in this network, for example `"tls": { "server_name": "2gis.com" }`. The default is `www.cloudflare.com`; if the network does not let it through, another one is needed.
+2. If you need another country, put `handshake_detour` back and keep the name. Step 2 turns on by itself.
+3. If the tunnel is silent with the jump server and works without it, set `"handshake_detour_warmup": false`.
+
+The opening step by step, the requirements for the server address and the error texts are in [protocols-transports §3.13](protocols-transports.md#313-opening-through-another-node--handshake_detour).
 
 ## 2. What an intermediary sees
 
@@ -302,7 +360,7 @@ The fork adds:
 - a short form for WARP: `profile: cloudflare` with `private_key` and `public_key` (§1.4);
 - a ban on HTTP/1.1 with this profile: WARP has no such tunnel, and the descent to it hid the real cause of the failure (§3.1);
 - idle sleep (§5.1);
-- opening the tunnel through another node for the exit country of that node, `handshake_detour` (§7.1);
+- opening the tunnel through another node for the exit country of that node, `handshake_detour` (§1.5);
 - the receive queue over HTTP/3, off without its key (§4.7);
 - smaller TCP packets over IPv6 on narrow paths (§4.6), forgetting the failure on a network change (§3.2) and the MTU limit over HTTP/3 (§4.5);
 - protection from sniffing on the relay (§2.2), truncation of long packets and a read deadline for a stream-based `detour` (§4.3), allowed UDP fragmentation (§4.4);
@@ -331,7 +389,8 @@ The node is written in `endpoints`, not in `outbounds`. In routes, groups and `d
 | `keep_alive_period` | — | `30s` with `cloudflare`, otherwise `10s` | keepalive period (§5.2) |
 | `on_demand` | — | `false` | pause for a node nothing refers to (§5.3) |
 | `detour` | — | — | which node or group to use to reach the endpoint (§2.2) |
-| `handshake_detour` | — | — | which node or group opens the tunnel; the traffic then goes directly, the exit country is that node's. The tunnel then opens in about 1 s instead of 0.3 s, on a line that does not pass large packets in about 3 s, about 10 s at worst ([protocols-transports §3.13](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
+| `handshake_detour` | — | — | which node or group opens the tunnel; the traffic then goes directly, the exit country is that node's. The tunnel then opens in about 1 s instead of 0.3 s, on a line that does not pass large packets in about 3 s, about 10 s at worst (§1.5, [protocols-transports §3.13](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
+| `handshake_detour_warmup` | — | — | a full handshake with WARP on your line before the connection moves there. On unless set to `false` (§1.5) |
 | `udp_fragment` | — | fragmentation allowed | `false` forbids fragmentation of outer datagrams (§4.4) |
 
 The other connection fields (`bind_interface`, `routing_mark`, `connect_timeout`, `domain_resolver` and others) work as on any node. The full list of keys is in [protocols-transports §3](protocols-transports.md#3-masque-connect-ip--warp).
