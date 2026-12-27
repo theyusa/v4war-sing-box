@@ -378,11 +378,14 @@ func setConnTTL(conn net.Conn, ttl int) (int, bool) {
 	return prev, applied
 }
 
+const maxSeenUDPPeers = 1024
+
 type desyncPacketConn struct {
 	net.PacketConn
 	strategy *Strategy
 	mu       sync.Mutex
 	seen     map[string]struct{}
+	order    []string
 }
 
 func wrapPacketConn(pc net.PacketConn, strategy *Strategy) net.PacketConn {
@@ -407,7 +410,14 @@ func (c *desyncPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	c.mu.Lock()
 	_, already := c.seen[key]
 	if !already {
+		if len(c.seen) >= maxSeenUDPPeers {
+			evict := c.order[0]
+			c.order[0] = ""
+			c.order = c.order[1:]
+			delete(c.seen, evict)
+		}
 		c.seen[key] = struct{}{}
+		c.order = append(c.order, key)
 	}
 	c.mu.Unlock()
 
