@@ -59,6 +59,10 @@ type Client struct {
 	cache                 *freelru.Cache[dnsCacheKey, *dns.Msg]
 	cacheLock             compatible.Map[dnsExchangeKey, chan struct{}]
 	backgroundRefresh     compatible.Map[dnsCacheKey, struct{}]
+
+	// lx: Serialize disk clears independently of DNS lookups and writes.
+	cacheClearAccess       sync.Mutex
+	persistentCacheBlocked bool // Protected by cacheAccess until the disk clear succeeds.
 }
 
 type ClientOptions struct {
@@ -557,15 +561,24 @@ func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, dom
 }
 
 func (c *Client) ClearCache() {
+	// lx: Queries bypass persistent storage during deletion. The generation
+	// also prevents earlier exchanges from restoring invalidated records.
+	c.cacheClearAccess.Lock()
+	defer c.cacheClearAccess.Unlock()
 	c.cacheAccess.Lock()
-	defer c.cacheAccess.Unlock()
 	c.cacheGeneration++
+	c.persistentCacheBlocked = c.dnsCache != nil
 	if c.cache != nil {
 		c.cache.Purge()
 	}
+	c.cacheAccess.Unlock()
 	if c.dnsCache != nil {
 		err := c.dnsCache.ClearDNSCache()
-		if err != nil && c.logger != nil {
+		if err == nil {
+			c.cacheAccess.Lock()
+			c.persistentCacheBlocked = false
+			c.cacheAccess.Unlock()
+		} else if c.logger != nil {
 			c.logger.Warn("clear DNS cache: ", err)
 		}
 	}
@@ -589,6 +602,9 @@ func (c *Client) storeCache(key dnsCacheKey, message *dns.Msg, timeToLive uint32
 		return
 	}
 	if c.dnsCache != nil {
+		if c.persistentCacheBlocked { // lx: old disk records are being invalidated
+			return
+		}
 		packed, err := message.Pack()
 		if err == nil {
 			expireAt := time.Now().Add(time.Second * time.Duration(timeToLive))
@@ -706,9 +722,19 @@ func (c *Client) loadResponse(key dnsCacheKey) (*dns.Msg, int, bool) {
 	return response, nowTTL, false
 }
 
+// lx: A disk read may overlap a clear. Recheck the generation before reuse.
+func (c *Client) persistentCacheUsable(key dnsCacheKey) bool {
+	c.cacheAccess.RLock()
+	defer c.cacheAccess.RUnlock()
+	return !c.persistentCacheBlocked && key.generation == c.cacheGeneration
+}
+
 func (c *Client) loadPersistentResponse(key dnsCacheKey) (*dns.Msg, int, bool) {
+	if !c.persistentCacheUsable(key) {
+		return nil, 0, false
+	}
 	rawMessage, expireAt, loaded := c.dnsCache.LoadDNSCache(key.persistentName(), key.Name, key.Qtype)
-	if !loaded {
+	if !loaded || !c.persistentCacheUsable(key) {
 		return nil, 0, false
 	}
 	response := new(dns.Msg)

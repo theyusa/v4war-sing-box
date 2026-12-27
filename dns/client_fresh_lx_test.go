@@ -4,6 +4,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"testing"
 	"testing/synctest"
@@ -13,6 +14,7 @@ import (
 	"github.com/sagernet/sing-box/common/lxtrace"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing/common/logger"
 
 	mDNS "github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
@@ -155,4 +157,93 @@ func TestOptimisticRefreshAcrossReset(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 3, transport.queryCount.Load())
 	})
+}
+
+type blockedPersistentCache struct {
+	adapter.DNSCacheStore
+	entered  chan struct{}
+	release  chan struct{}
+	message  []byte
+	saves    int
+	clearErr error
+}
+
+func (c *blockedPersistentCache) LoadDNSCache(string, string, uint16) ([]byte, time.Time, bool) {
+	return c.message, time.Now().Add(time.Minute), c.message != nil
+}
+
+func (c *blockedPersistentCache) SaveDNSCacheAsync(_ string, _ string, _ uint16, msg []byte, _ time.Time, _ logger.Logger) {
+	c.saves++
+	c.message = msg
+}
+
+func (c *blockedPersistentCache) ClearDNSCache() error {
+	if c.entered != nil {
+		close(c.entered)
+		<-c.release
+	}
+	if c.clearErr != nil {
+		return c.clearErr
+	}
+	c.message = nil
+	return nil
+}
+
+func TestPersistentCacheClearDoesNotBlockLookup(t *testing.T) {
+	client, transport := freshTestClient()
+	cache := &blockedPersistentCache{entered: make(chan struct{}), release: make(chan struct{})}
+	client.dnsCache = cache
+	lookup := func() error {
+		_, err := client.Lookup(t.Context(), transport, "warm.example", freshLookupOptions, nil)
+		return err
+	}
+	require.NoError(t, lookup())
+	require.Equal(t, 1, cache.saves)
+	clearDone := make(chan struct{})
+	go func() {
+		client.ClearCache()
+		close(clearDone)
+	}()
+	<-cache.entered
+	result := make(chan error, 1)
+	go func() { result <- lookup() }()
+	select {
+	case err := <-result:
+		close(cache.release)
+		<-clearDone
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		close(cache.release)
+		<-clearDone
+		<-result
+		t.Fatal("lookup waited for a persistent cache clear")
+	}
+	require.Equal(t, 2, transport.exchanges, "the old cached answer must be bypassed")
+	require.Equal(t, 1, cache.saves, "responses during the clear must not be persisted")
+	require.NoError(t, lookup())
+	require.NoError(t, lookup())
+	require.Equal(t, 3, transport.exchanges, "the persistent cache must recover after the clear")
+	require.Equal(t, 2, cache.saves)
+}
+
+func TestPersistentCacheBypassAfterClearFailure(t *testing.T) {
+	client, transport := freshTestClient()
+	cache := &blockedPersistentCache{clearErr: errors.New("disk unavailable")}
+	client.dnsCache = cache
+	lookup := func() {
+		t.Helper()
+		_, err := client.Lookup(t.Context(), transport, "warm.example", freshLookupOptions, nil)
+		require.NoError(t, err)
+	}
+	lookup()
+	client.ClearCache()
+	lookup()
+	require.Equal(t, 2, transport.exchanges, "old disk records must be bypassed after a failed clear")
+	require.Equal(t, 1, cache.saves)
+	cache.clearErr = nil
+	client.ClearCache()
+	lookup()
+	lookup()
+	require.Equal(t, 3, transport.exchanges)
+	require.Equal(t, 2, cache.saves)
 }
