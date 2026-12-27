@@ -326,9 +326,10 @@ func (r *NetworkManager) UpdateInterfaces() error {
 		previousDefault := r.DefaultNetworkInterface()
 		r.networkInterfaces.Store(newInterfaces)
 		currentDefault := r.DefaultNetworkInterface()
-		// DNS-only changes may not produce a default-interface callback. Invalidate
-		// cached answers without closing active application connections.
-		if previousDefault != nil && currentDefault != nil && previousDefault.Index == currentDefault.Index && previousDefault.Name == currentDefault.Name && !slices.Equal(previousDefault.DNSServers, currentDefault.DNSServers) {
+		// lx: DNS or physical address-family changes can occur without a default-interface callback.
+		// Invalidate cached answers without closing active application connections.
+		if previousDefault != nil && currentDefault != nil && previousDefault.Index == currentDefault.Index && previousDefault.Name == currentDefault.Name &&
+			(!slices.Equal(previousDefault.DNSServers, currentDefault.DNSServers) || previousDefault.PhysicalIPv4 != currentDefault.PhysicalIPv4 || previousDefault.PhysicalIPv6 != currentDefault.PhysicalIPv6) {
 			r.networkGeneration.Add(1)
 			if dnsRouter := service.FromContext[adapter.DNSRouter](r.ctx); dnsRouter != nil {
 				dnsRouter.ClearCache()

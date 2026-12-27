@@ -291,8 +291,13 @@ func (c *Client) suppressDirectAAAA(transport adapter.DNSTransport, message *dns
 		physical.PhysicalIPv6 == adapter.PhysicalIPUnavailable
 }
 
+// lx: Cache lookups and exchanges must both honor the fallback transport policy.
+func transportAllowed(transport adapter.DNSTransport, options adapter.DNSQueryOptions) bool {
+	return len(options.AllowedTransportTags) == 0 || slices.Contains(options.AllowedTransportTags, transport.Tag())
+}
+
 func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(response *dns.Msg) bool, allowWait bool) (*exchangeOperation, *dns.Msg, exchangeStatus, error) {
-	if len(options.AllowedTransportTags) > 0 && !slices.Contains(options.AllowedTransportTags, transport.Tag()) {
+	if !transportAllowed(transport, options) {
 		return nil, nil, exchangeDone, E.New("DNS transport excluded by fallback policy")
 	}
 	err := ctx.Err()
@@ -631,6 +636,10 @@ func (c *Client) lookupToExchange(ctx context.Context, transport adapter.DNSTran
 }
 
 func (c *Client) questionCache(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, options adapter.DNSQueryOptions, responseChecker func(response *dns.Msg) bool) ([]netip.Addr, error) {
+	// lx: Let Exchange produce the policy result before a cached answer can be reused.
+	if !transportAllowed(transport, options) || responseChecker == nil && c.suppressDirectAAAA(transport, message, options) {
+		return nil, ErrNotCached
+	}
 	question := message.Question[0]
 	cacheKey := c.newCacheKey(transport, question, message, options)
 	response, ttl, isStale := c.loadResponse(cacheKey) // lx: ttl нужен ветке fresh-hit ниже (SPEC 022 #3)

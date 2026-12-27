@@ -86,3 +86,43 @@ func TestFallbackDNSRejectsNonDirectTransport(t *testing.T) {
 	require.Equal(t, []netip.Addr{remote.address}, addresses)
 	require.EqualValues(t, 1, remote.queryCount.Load())
 }
+
+func TestWarmLookupRejectsExcludedTransport(t *testing.T) {
+	client := NewClient(ClientOptions{Context: t.Context(), Logger: log.NewNOPFactory().Logger()})
+	remote := &fakeDNSTransport{tag: "final", address: netip.MustParseAddr("192.0.2.8")}
+	opts := adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only}
+	addresses, err := client.Lookup(t.Context(), remote, "example.org", opts, nil)
+	require.NoError(t, err)
+	require.Equal(t, []netip.Addr{remote.address}, addresses)
+	opts.AllowedTransportTags = []string{"direct"}
+	addresses, err = client.Lookup(t.Context(), remote, "example.org", opts, nil)
+	require.Error(t, err)
+	require.Empty(t, addresses)
+	require.EqualValues(t, 1, remote.queryCount.Load())
+}
+
+func TestAdaptiveDirectWarmAAAAAfterIPv6Loss(t *testing.T) {
+	network := &adaptiveDirectTestNetwork{current: &adapter.NetworkInterface{
+		PhysicalIPv4: adapter.PhysicalIPConfigured,
+		PhysicalIPv6: adapter.PhysicalIPConfigured,
+	}}
+	client := NewClient(ClientOptions{Context: t.Context(), Logger: log.NewNOPFactory().Logger(), AdaptiveDirectServers: []string{"direct-a"}})
+	client.networkManager = network
+	transport := &fakeDNSTransport{tag: "direct-a", address: netip.MustParseAddr("2001:db8::1")}
+	lookup := func() ([]netip.Addr, error) {
+		return client.lookupToExchange(t.Context(), transport, "example.org.", mdns.TypeAAAA, adapter.DNSQueryOptions{}, nil)
+	}
+	addresses, err := lookup()
+	require.NoError(t, err)
+	require.Equal(t, []netip.Addr{transport.address}, addresses)
+	addresses, err = lookup()
+	require.NoError(t, err)
+	require.Equal(t, []netip.Addr{transport.address}, addresses)
+	require.EqualValues(t, 1, transport.queryCount.Load())
+
+	network.current.PhysicalIPv6 = adapter.PhysicalIPUnavailable
+	addresses, err = lookup()
+	require.NoError(t, err)
+	require.Empty(t, addresses)
+	require.EqualValues(t, 1, transport.queryCount.Load())
+}

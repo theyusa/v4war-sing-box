@@ -255,7 +255,7 @@ func (*dnsSnapshotTestPlatform) UsePlatformNetworkInterfaces() bool { return tru
 func (p *dnsSnapshotTestPlatform) NetworkInterfaces() ([]adapter.NetworkInterface, error) {
 	return p.interfaces, nil
 }
-func TestDefaultInterfaceDNSOnlyChangeInvalidatesCache(t *testing.T) {
+func TestDefaultInterfaceDNSAndAddressFamilyChangesInvalidateCache(t *testing.T) {
 	dns := new(networkResetPolicyTestDNS)
 	ctx := service.ContextWith[adapter.DNSRouter](t.Context(), dns)
 	iface := control.Interface{Name: "wlan0", Index: 12, Flags: net.FlagUp}
@@ -276,4 +276,23 @@ func TestDefaultInterfaceDNSOnlyChangeInvalidatesCache(t *testing.T) {
 	require.NoError(t, nm.UpdateInterfaces())
 	require.Equal(t, 1, dns.clears)
 	require.Equal(t, uint64(1), nm.NetworkGeneration())
+
+	changed.PhysicalIPv6 = adapter.PhysicalIPUnavailable
+	platform.interfaces = []adapter.NetworkInterface{changed}
+	require.NoError(t, nm.UpdateInterfaces())
+	require.Equal(t, 2, dns.clears)
+	require.Equal(t, uint64(2), nm.NetworkGeneration())
+
+	changed.PhysicalIPv6 = adapter.PhysicalIPUnknown
+	platform.interfaces = []adapter.NetworkInterface{changed}
+	require.NoError(t, nm.UpdateInterfaces())
+	require.Equal(t, 3, dns.clears)
+	require.Equal(t, uint64(3), nm.NetworkGeneration())
+
+	changed.PhysicalIPv4 = adapter.PhysicalIPConfigured
+	platform.interfaces = []adapter.NetworkInterface{changed}
+	require.NoError(t, nm.UpdateInterfaces())
+	require.Equal(t, 4, dns.clears)
+	require.Equal(t, uint64(4), nm.NetworkGeneration())
+	require.Zero(t, connections.closeAllCalls)
 }
