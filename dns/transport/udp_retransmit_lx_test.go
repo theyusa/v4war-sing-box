@@ -45,6 +45,10 @@ func lxServeScriptedUDPDNS(t *testing.T, script func(n int) lxDatagramAction) *l
 	if err != nil {
 		t.Fatal(err)
 	}
+	return lxStartScriptedUDPDNS(t, conn, script)
+}
+
+func lxStartScriptedUDPDNS(t *testing.T, conn *net.UDPConn, script func(n int) lxDatagramAction) *lxScriptedUDPDNS {
 	server := &lxScriptedUDPDNS{conn: conn, script: script}
 	t.Cleanup(func() { conn.Close() })
 	go server.serve()
@@ -347,22 +351,30 @@ func TestLxUDPRetransmitR7TruncatedGoesTCP(t *testing.T) {
 	const interval = 100 * time.Millisecond
 	lxSetRetransmitInterval(t, interval)
 	var (
-		server   *lxScriptedUDPDNS
+		udp      *net.UDPConn
 		listener net.Listener
+		err      error
 	)
-	for attempt := 0; listener == nil; attempt++ {
-		server = lxServeScriptedUDPDNS(t, func(n int) lxDatagramAction {
-			return lxDatagramAction{drop: n == 0, truncated: true}
-		})
-		var err error
-		listener, err = net.Listen("tcp4", server.conn.LocalAddr().String())
+	// Windows reserves different port ranges for TCP and UDP. Keep a socket
+	// only when both protocols can bind its port.
+	for range 32 {
+		listener, err = net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
-			listener = nil
-			if attempt == 5 {
-				t.Fatal("no port free for both UDP and TCP: ", err)
-			}
+			t.Fatal(err)
 		}
+		address := listener.Addr().(*net.TCPAddr)
+		udp, err = net.ListenUDP("udp4", &net.UDPAddr{IP: address.IP, Port: address.Port})
+		if err == nil {
+			break
+		}
+		listener.Close()
 	}
+	if err != nil {
+		t.Fatal("no port free for both UDP and TCP: ", err)
+	}
+	server := lxStartScriptedUDPDNS(t, udp, func(n int) lxDatagramAction {
+		return lxDatagramAction{drop: n == 0, truncated: true}
+	})
 	t.Cleanup(func() { listener.Close() })
 	tcpAnswer := net.IPv4(192, 0, 2, 7)
 	go func() {
