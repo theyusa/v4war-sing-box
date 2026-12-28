@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,7 +189,15 @@ type nodeOptions struct {
 	warpNeighbour bool
 	// neighbour adds a peer without them, at 192.0.2.3:2408.
 	neighbour bool
-	logger    log.ContextLogger
+	// second is one more peer, at a server of its own.
+	second *secondPeer
+	logger log.ContextLogger
+	warp   bool // profile: cloudflare
+}
+
+type secondPeer struct {
+	publicKey [32]byte
+	server    M.Socksaddr
 }
 
 func newLinkNode(t *testing.T, own keyPair, remote [32]byte, o nodeOptions) *linkNode {
@@ -212,13 +221,14 @@ func newLinkNode(t *testing.T, own keyPair, remote [32]byte, o nodeOptions) *lin
 		},
 	}
 	ApplyOptions(&options, layer, func() *Link { return n.link })
+	ApplyWARPFormat(&options, o.warp)
 	n.device, err = wg.NewDevice(options)
 	require.NoError(t, err)
 	if o.context == nil {
 		o.context = t.Context()
 	}
 	n.link = NewLink(n.device, mtu, LinkOptions{
-		Context: o.context, Logger: logger, Tag: "awg", AmneziaWG: layer, Port: o.port, Detour: o.detour,
+		Context: o.context, Logger: logger, Tag: "awg", AmneziaWG: layer, Port: o.port, Detour: o.detour, WARP: o.warp,
 		UDP: udp.Options{Logger: logger, Lookup: func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{loopback4}, nil
 		}},
@@ -245,6 +255,13 @@ func newLinkNode(t *testing.T, own keyPair, remote [32]byte, o nodeOptions) *lin
 			Endpoint:  n.link.Endpoint(neighbour, M.ParseSocksaddr("192.0.2.3:2408"), [3]byte{}),
 		})
 	}
+	if o.second != nil {
+		peers = append(peers, wg.PeerOptions{
+			PublicKey: o.second.publicKey,
+			Endpoint:  n.link.Endpoint(o.second.publicKey, o.second.server, [3]byte{}),
+			OnSession: n.link.OnSession(o.second.publicKey),
+		})
+	}
 	require.NoError(t, n.device.SetPeers(peers, nil))
 	require.NoError(t, n.link.Start())
 	return n
@@ -265,6 +282,42 @@ func requirePacket(t *testing.T, received <-chan []byte, want []byte, within tim
 	}
 }
 
+// serverUnderLoad answers an initiation without the cookie of its sender, the
+// port included, with a cookie. The packets are in the form of the wire, options
+// tell the paddings and the type of the answer.
+type serverUnderLoad struct {
+	checker  device.CookieChecker
+	s1, s3   int
+	wireType uint32
+	replies  int
+}
+
+func newServerUnderLoad(server [32]byte, s1, s3 int, wireType uint32) *serverUnderLoad {
+	s := &serverUnderLoad{s1: s1, s3: s3, wireType: wireType}
+	s.checker.Init(device.NoisePublicKey(server))
+	return s
+}
+
+func (s *serverUnderLoad) reply(packet []byte, source netip.AddrPort) []byte {
+	if s == nil || len(packet) != s.s1+initiationSize {
+		return nil
+	}
+	message := packet[s.s1:]
+	address, _ := source.MarshalBinary()
+	if !s.checker.CheckMAC1(message) || s.checker.CheckMAC2(message, address) {
+		return nil
+	}
+	reply, err := s.checker.CreateReply(message, binary.LittleEndian.Uint32(message[4:]), address, s.wireType)
+	if err != nil {
+		return nil
+	}
+	s.replies++
+	var b bytes.Buffer
+	b.Write(make([]byte, s.s3))
+	binary.Write(&b, binary.LittleEndian, reply)
+	return b.Bytes()
+}
+
 // udpRelay stands between the two and records what passes, by direction.
 type udpRelay struct {
 	socket *net.UDPConn
@@ -272,6 +325,12 @@ type udpRelay struct {
 	client netip.AddrPort
 	up     [][]byte
 	down   [][]byte
+	// from are the ports up came from; whatever comes from the first deafTo of
+	// them is lost.
+	from   []uint16
+	deafTo int
+	// load, if set, asks for a cookie ahead of every handshake.
+	load *serverUnderLoad
 	// reserved are put into the answers, as WARP does.
 	reserved atomic.Pointer[[3]byte]
 	// answers, if set, is the socket the answers leave from.
@@ -310,6 +369,16 @@ func newUDPRelay(t *testing.T, serverPort uint16) *udpRelay {
 				if r.reserved.Load() != nil && packet[0] <= kindTransport {
 					clear(packet[1:4])
 				}
+				r.from = append(r.from, source.Port())
+				if distinct := slices.Compact(slices.Clone(r.from)); len(distinct) <= r.deafTo {
+					r.access.Unlock()
+					continue
+				}
+				if reply := r.load.reply(packet, source); reply != nil {
+					r.access.Unlock()
+					socket.WriteToUDPAddrPort(reply, source)
+					continue
+				}
 				r.client = source
 			}
 			r.access.Unlock()
@@ -323,6 +392,12 @@ func newUDPRelay(t *testing.T, serverPort uint16) *udpRelay {
 
 func (r *udpRelay) address() M.Socksaddr {
 	return M.SocksaddrFromNet(r.socket.LocalAddr())
+}
+
+func (r *udpRelay) set(change func()) {
+	r.access.Lock()
+	defer r.access.Unlock()
+	change()
 }
 
 func (r *udpRelay) sent() (up, down [][]byte) {

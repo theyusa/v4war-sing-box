@@ -9,6 +9,7 @@ package wireguard
 //   - the status of the peers: traffic, last handshake, address (SPEC 114, 145);
 //   - the self-heal of a dead path (link_heal_lx.go, SPEC 041) and WARP's
 //     refusal of a roamed session (link_refusal_lx.go, SPEC 195);
+//   - the packets of the official WARP client (warp_format_lx.go, SPEC 211);
 //   - the detour socket: a bounded dial and the path it is on (SPEC 060, 071).
 //
 // Nothing here blocks the module: Authenticated runs under the lock of the
@@ -89,6 +90,10 @@ type LinkOptions struct {
 	Port      uint16
 	// Detour carries the datagrams instead of a socket of our own.
 	Detour N.Dialer
+	// WARP: the packets of the official WARP client (SPEC 211).
+	WARP bool
+	// Dials is the gate of the dials through Detour (SPEC 210).
+	Dials *adapter.SocketDialGate
 }
 
 // Link is udp.Link with the layer in between.
@@ -97,6 +102,7 @@ type Link struct {
 	logger     log.ContextLogger
 	device     *wg.Device[struct{}]
 	awg        *awgLayer
+	warp       bool // SPEC 211
 	mtu        int
 	detour     *detourDialer
 	guard      func(burst [][]byte) [][]byte
@@ -136,6 +142,7 @@ func NewLink(device *wg.Device[struct{}], mtu int, options LinkOptions) *Link {
 		logger:     options.Logger,
 		device:     device,
 		awg:        options.AmneziaWG,
+		warp:       options.WARP,
 		mtu:        mtu,
 		byKey:      make(map[[32]byte]*linkPeer),
 		cyclePause: max(cyclePause, 3*options.AmneziaWG.longestRekeyTimeout()),
@@ -146,7 +153,7 @@ func NewLink(device *wg.Device[struct{}], mtu int, options LinkOptions) *Link {
 	options.UDP.Device = (*linkDevice)(l)
 	path := func(M.Socksaddr) (lxsniffguard.Path, any, error) { return lxsniffguard.Path{Direct: true}, nil, nil }
 	if options.Detour != nil {
-		l.detour = &detourDialer{Dialer: options.Detour, ctx: options.Context}
+		l.detour = &detourDialer{Dialer: options.Detour, ctx: options.Context, dials: options.Dials}
 		path = l.detour.path
 		l.Link = udp.NewDetourLink(options.Context, device, options.UDP, l.detour)
 	} else {
@@ -166,7 +173,11 @@ func NewLink(device *wg.Device[struct{}], mtu int, options LinkOptions) *Link {
 // Endpoint makes the way to one peer. All of them are made before the peers
 // are given to the device.
 func (l *Link) Endpoint(publicKey [32]byte, address M.Socksaddr, reserved [3]byte) wg.Endpoint {
-	p := &linkPeer{link: l, publicKey: publicKey, address: address, reserved: reserved, warp: isWARP(publicKey, reserved)}
+	p := &linkPeer{link: l, publicKey: publicKey, address: address, reserved: reserved, warp: l.warp || isWARP(publicKey, reserved)}
+	if l.warp {
+		p.format = new(warpFormat)
+		reserved = [3]byte{} // stamped by the format, and the socket has to leave the tag alone
+	}
 	if l.awg != nil {
 		// The layer stamps them itself: the burst goes out verbatim (SPEC 026).
 		if reserved != [3]byte{} {
@@ -201,6 +212,7 @@ func (l *Link) Start() error {
 		}
 		now := time.Now()
 		l.session.Store(&now)
+		l.newSocket()
 	}
 	return l.Link.Start()
 }
@@ -219,10 +231,19 @@ func (l *Link) rebindWith(rebind func() error) error {
 	if l.detour != nil {
 		l.detour.reset()
 	}
+	l.newSocket()
 	for _, p := range l.peers {
 		p.cycle.answered() // those sent into the network before do not prove a dead path in this one (SPEC 041)
 	}
 	return rebind()
+}
+
+// newSocket: what was lost with the last one says nothing about the machine of
+// WARP the tag names (SPEC 211).
+func (l *Link) newSocket() {
+	for _, p := range l.peers {
+		p.format.restart()
+	}
 }
 
 // RebindFresh is Rebind on another port, unless the config pins it (SPEC 041).
@@ -309,7 +330,11 @@ type linkPeer struct {
 	window               atomic.Int64 // the longest datagram seen on the path
 	sent                 sentSession
 	cycle                handshakeCycle
+	port                 atomic.Uint64 // healState.ports at the last initiation
+	initiation           atomic.Uint32 // the index of the last initiation
+	cookie               atomic.Int64  // when a cookie came for it, unix nanoseconds
 	refusal              refusalState
+	format               *warpFormat // nil without `profile` (SPEC 211)
 }
 
 func (p *linkPeer) active() bool {
@@ -349,6 +374,11 @@ func (p *linkPeer) SendInitiation(packet *buf.Buffer) error {
 }
 
 func (p *linkPeer) sendInitiation(packet *buf.Buffer) error {
+	p.port.Store(p.link.heal.ports.Load())
+	p.initiation.Store(binary.LittleEndian.Uint32(packet.Bytes()[4:]))
+	p.cookie.Store(0)
+	p.link.heal.sending.Add(1)
+	defer p.link.heal.sending.Add(-1)
 	var burst [][]byte
 	if p.link.awg != nil {
 		burst = p.link.awg.burst()
@@ -382,7 +412,7 @@ type handshakeSender interface {
 func (p *linkPeer) send(kind uint32, packets []*buf.Buffer, send func([]*buf.Buffer) error) error {
 	if layer := p.link.awg; layer != nil {
 		source := paddingSources.Get().(*mrand.ChaCha8)
-		stamp := p.reserved != [3]byte{} && layer.stampsReserved(kind)
+		stamp := p.reserved != [3]byte{} && p.format == nil && layer.stampsReserved(kind)
 		window := int(p.window.Load())
 		for i, packet := range packets {
 			packet = layer.encode(kind, packet, window, source)
@@ -396,9 +426,16 @@ func (p *linkPeer) send(kind uint32, packets []*buf.Buffer, send func([]*buf.Buf
 		}
 		paddingSources.Put(source)
 	}
+	var count uint32
+	if p.format != nil {
+		count = p.format.outgoing(kind, packets, p.reserved)
+	}
 	size := uint64(buf.LenMulti(packets))
 	err := send(packets)
 	if err != nil {
+		if p.format != nil && kind == kindInitiation {
+			p.format.notSent(count)
+		}
 		p.link.sendFailed()
 		return err
 	}
@@ -410,6 +447,10 @@ func (p *linkPeer) Authenticated(source wg.Source) {
 	s := source.(*linkSource)
 	p.rx.Add(s.bytes)
 	p.cycle.answered()
+	if s.answer != nil {
+		p.format.learn(s.answer)
+		p.link.logger.Debug(s.answer.String())
+	}
 	remote := s.address()
 	if previous := p.remote.Load(); previous == nil || *previous != remote {
 		if previous != nil {
@@ -435,6 +476,7 @@ type linkSource struct {
 	link    *Link
 	bytes   uint64
 	longest int
+	answer  *warpSession // of an answer to a handshake, with `profile` (SPEC 211)
 }
 
 func (s *linkSource) address() netip.AddrPort {
@@ -480,6 +522,10 @@ func (d *linkDevice) Receive(datagrams []wg.Datagram) {
 			packet.Release()
 			continue
 		}
+		var answer *warpSession
+		if d.warp {
+			answer = warpIncoming(packet.Bytes())
+		}
 		if d.awg != nil {
 			// SPEC 026: only from a peer with WARP's bytes
 			fromReserved := (*Link)(d).reservedPeer(datagram.Source) != nil
@@ -496,10 +542,15 @@ func (d *linkDevice) Receive(datagrams []wg.Datagram) {
 			continue
 		}
 		// The module takes the datagrams of one session together and names one
-		// source for them, so their traffic is counted on one source too.
+		// source for them, so their traffic is counted on one source too. The
+		// source of an answer is its own: the form it brings counts only when the
+		// module has accepted that very datagram (SPEC 211).
 		index := binary.LittleEndian.Uint32(content[4:])
-		if run == nil || run.Source != datagram.Source || runIndex != index || binary.LittleEndian.Uint32(content) != kindTransport {
-			run, runIndex = &linkSource{Source: datagram.Source, link: (*Link)(d)}, index
+		if run == nil || run.answer != nil || run.Source != datagram.Source || runIndex != index || binary.LittleEndian.Uint32(content) != kindTransport {
+			run, runIndex = &linkSource{Source: datagram.Source, link: (*Link)(d), answer: answer}, index
+			if len(content) == cookieReplySize && binary.LittleEndian.Uint32(content) == kindCookie {
+				(*Link)(d).receiveCookie(index)
+			}
 		}
 		run.bytes += uint64(size)
 		run.longest = max(run.longest, size)

@@ -194,6 +194,43 @@ with `protocol_version` 3.x. It needs the `with_awg` build tag.
 }
 ```
 
+### WARP over WireGuard: `profile`
+
+For WARP the endpoint `wireguard` has the key `profile` (line 1.15; it does not need `with_awg`).
+
+| Key | Default | What it sets |
+|-----|---------|--------------|
+| `profile` | `""` | `cloudflare`: packets in the format of the official WARP client. Any other value is an error of loading |
+
+Ordinary WARP loses its connections when the network changes: the server does not know the client by its new port. The
+official client puts a tag into its packets, given by the server, and the session goes on. With `profile` the core does the
+same: it takes the tag by itself, there is nothing to write. If the server answers the handshake without a tag, that session goes in the usual format.
+
+```jsonc
+{
+  "type": "wireguard", "tag": "warp", "mtu": 1280,
+  "profile": "cloudflare",
+  "address": ["172.16.0.2/32", "2606:4700:110:…/128"], "private_key": "<client-private-key-base64>",
+  "jc": 4, "jmin": 40, "jmax": 70, "ip": "quic", "id": "www.google.com", "ib": "chrome",   // the masquerade, optional
+  "peers": [{ "address": "162.159.192.3", "port": 2408, "reserved": [1, 2, 3],
+    "public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" }]
+}
+```
+
+- **The AmneziaWG masquerade** (`jc`, `i1`–`i5`, `ip`/`id`/`ib`) works together with the key. WARP does not understand changed
+  `s1`–`s4` and `h1`–`h4`.
+- **`reserved`** is needed by a session in the usual format only; the new format does not use it.
+- **Connections survive a change of the network** inside one Cloudflare data centre. If the new network leads to another one,
+  in another country or through a VPN, the node makes a new handshake and the exit address changes. After a long loss of the
+  link the address may change inside one data centre too: two handshakes in a row without an answer are taken for a sign that
+  the old machine of WARP is gone.
+- **WARP through WARP**, a WARP node with another WARP node in `detour`: set the key on both. In some cities such a chain does not
+  open at all without it, and opens with it: 11 times out of 11 against 0 out of 33, measured in Los Angeles.
+- **The key taken out** for a registration that worked with it: for a time WARP answers it now in one format, now in the
+  other, and connecting may take 5 seconds longer, seldom 10. A new registration has none of this.
+
+How it works: [the rules of the format](../SPECS/TASKS/211-WARP_PROFILE/ALGORITHM.md).
+
 > 📖 Every key, the decoy format, the sugar profiles, the MTU budget, `awg.conf` mapping and an
 > AWG 3.1 example are in [protocols-transports.md §2](protocols-transports.md#2-amneziawg-203x-awg2-awg3);
 > how AmneziaWG works is in [amneziawg-explained.md](amneziawg-explained.md).
@@ -292,7 +329,7 @@ The core has no `masque` outbound: a config with `"type": "masque"` does not loa
 | `private_key` | — | The WARP registration key, base64 of a DER EC key. At load time the core issues a self-signed client certificate from it |
 | `public_key` | — | The WARP server key, base64 of a DER PKIX key: the server is authenticated by it, not by the name in the certificate |
 | `handshake_detour` | the tunnel is opened directly | The tag of the node through which the tunnel is opened; the traffic then goes directly, and the exit country is that node's. With the profile only ([how it works and what it asks for](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
-| `handshake_detour_warmup` | `true` | A full handshake with WARP on the direct line before the connection of `handshake_detour` moves there: without it some networks cut the connection. `false` turns it off ([why](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
+| `handshake_detour_warmup` | `true` | A full handshake with WARP on the direct line before the connection of `handshake_detour` moves there: without it some networks cut the connection, others let it through only without the handshake. So after an attempt that has not held the next one goes the other way. `false` turns it off ([why](protocols-transports.md#313-opening-through-another-node--handshake_detour)) |
 
 With the profile, `private_key`, `public_key` and the upstream `address` are required: WARP assigns the addresses at
 registration and does not send them. `private_key` or `public_key` without the profile is an error.
