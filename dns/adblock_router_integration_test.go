@@ -88,11 +88,12 @@ func TestAdblockRouterPackageBypassAndCache(t *testing.T) {
 					Logger:  log.NewNOPFactory().Logger(),
 				})
 
+				inbound := "tun-in"
 				query := func(packages []string, blocked bool) {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 
-					metadata := &adapter.InboundContext{Inbound: "tun-in"}
+					metadata := &adapter.InboundContext{Inbound: inbound}
 					if packages != nil {
 						metadata.ProcessInfo = &adapter.ConnectionOwner{
 							PackageNames: packages,
@@ -171,6 +172,12 @@ func TestAdblockRouterPackageBypassAndCache(t *testing.T) {
 				query(normal, true)
 				query(nil, true)
 				query([]string{"com.example.exempt", "com.example.normal"}, true)
+				if contextual {
+					inbound = "mixed-in"
+					query(normal, false)
+					inbound = "tun-in"
+					query(normal, true)
+				}
 				require.Equal(t, int32(1), transport.queryCount.Load())
 
 				// Removing the exemption takes effect without restarting.
