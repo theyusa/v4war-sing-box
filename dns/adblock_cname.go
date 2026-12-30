@@ -21,9 +21,12 @@ type CNAMEAdblockHook interface {
 }
 
 type cnameInspection struct {
-	hook    CNAMEAdblockHook
-	domain  string
-	blocked atomic.Pointer[AdblockDecision] // Lookup can evaluate A and AAAA concurrently.
+	allowedReason string
+	hook          CNAMEAdblockHook
+	domain        string
+	metadata      *adapter.InboundContext
+	temporary     atomic.Pointer[AdblockDecision]
+	blocked       atomic.Pointer[AdblockDecision] // Lookup can evaluate A and AAAA concurrently.
 }
 
 type cnameInspectionKey struct{}
@@ -35,7 +38,7 @@ func beginAdblockQuery(hookCtx context.Context, metadata *adapter.InboundContext
 	}
 	if !decision.Blocked {
 		if cname, ok := hook.(CNAMEAdblockHook); ok && cname.CNAMEEnabled() {
-			return decision, &cnameInspection{hook: cname, domain: metadata.Domain}
+			return decision, &cnameInspection{hook: cname, domain: metadata.Domain, metadata: metadata, allowedReason: decision.Reason}
 		}
 	}
 	hook.RecordQuery(metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
@@ -47,7 +50,19 @@ func (i *cnameInspection) inspect(transport adapter.DNSTransport, request, respo
 		return false
 	}
 	for _, target := range cnameTargets(request, response) {
-		if decision := i.hook.CheckCNAME(i.domain, target); decision.Blocked {
+		var decision AdblockDecision
+		if scoped, ok := i.hook.(interface {
+			CheckCNAMEWithMetadata(string, string, *adapter.InboundContext) AdblockDecision
+		}); ok {
+			decision = scoped.CheckCNAMEWithMetadata(i.domain, target, i.metadata)
+			if !decision.Blocked && decision.Reason != "" {
+				decision.Reason = "cname:" + decision.Reason + ":" + target
+				i.temporary.CompareAndSwap(nil, &AdblockDecision{Reason: decision.Reason})
+			}
+		} else {
+			decision = i.hook.CheckCNAME(i.domain, target)
+		}
+		if decision.Blocked {
 			decision.Reason = "cname:" + decision.Reason + ":" + target
 			i.blocked.CompareAndSwap(nil, &decision)
 			return true
@@ -64,7 +79,11 @@ func (i *cnameInspection) record() {
 	if decision != nil {
 		i.hook.RecordQuery(i.domain, true, decision.Reason, time.Now().UnixMilli())
 	} else {
-		i.hook.RecordQuery(i.domain, false, "", time.Now().UnixMilli())
+		reason := i.allowedReason
+		if temporary := i.temporary.Load(); temporary != nil {
+			reason = temporary.Reason
+		}
+		i.hook.RecordQuery(i.domain, false, reason, time.Now().UnixMilli())
 	}
 }
 

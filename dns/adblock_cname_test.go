@@ -44,8 +44,9 @@ func (t *cnameTestTransport) ExchangeAsync(ctx context.Context, request *mDNS.Ms
 }
 
 type cnameTestHook struct {
-	enabled bool
-	events  []AdblockDecision
+	enabled   bool
+	temporary bool
+	events    []AdblockDecision
 }
 
 func (*cnameTestHook) CheckDomain(string) AdblockDecision { return AdblockDecision{} }
@@ -53,6 +54,18 @@ func (h *cnameTestHook) CNAMEEnabled() bool               { return h.enabled }
 func (*cnameTestHook) CheckCNAME(_, target string) AdblockDecision {
 	return AdblockDecision{Blocked: target == "tracker.example", Reason: "ad"}
 }
+func (h *cnameTestHook) CheckCNAMEWithMetadata(original, target string, metadata *adapter.InboundContext) AdblockDecision {
+	if h.temporary && metadata != nil && metadata.ProcessInfo != nil && len(metadata.ProcessInfo.PackageNames) == 1 &&
+		metadata.ProcessInfo.PackageNames[0] == "normal" && original == "site.example" && target == "tracker.example" {
+		return AdblockDecision{Reason: "temporary_allow"}
+	}
+	decision := h.CheckCNAME(original, target)
+	if !decision.Blocked {
+		decision.Reason = ""
+	}
+	return decision
+}
+
 func (*cnameTestHook) IsPackageBypassed(packages []string) bool {
 	return len(packages) == 1 && packages[0] == "exempt"
 }
@@ -134,6 +147,12 @@ func TestAdblockCNAMECacheIsolation(t *testing.T) {
 					require.Equal(t, int32(1), count)
 				}
 				query("exempt", false)
+				query("normal", true)
+				hook.temporary = true
+				query("normal", false)
+				require.Equal(t, "cname:temporary_allow:tracker.example", hook.events[len(hook.events)-1].Reason)
+				query("other", true)
+				hook.temporary = false
 				query("normal", true)
 				hook.enabled = false
 				query("normal", false)
