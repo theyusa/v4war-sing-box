@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/sagernet/sing-box/adapter"
+
 	mDNS "github.com/miekg/dns"
 )
 
@@ -18,6 +20,34 @@ type AdblockDecision struct {
 type AdblockHook interface {
 	CheckDomain(domain string) AdblockDecision
 	RecordQuery(domain string, blocked bool, reason string, timestampMs int64)
+}
+
+// MetadataAdblockHook lets the embedding instance apply the same policy to DNS
+// and connections. evaluated is false for traffic outside the adblock scope.
+type MetadataAdblockHook interface {
+	AdblockHook
+	CheckDomainWithMetadata(domain string, metadata *adapter.InboundContext) (decision AdblockDecision, evaluated bool)
+}
+
+// EvaluateAdblock checks the query before the shared DNS cache is consulted.
+// Policy-generated negative answers must never be inserted into the DNS cache.
+func EvaluateAdblock(ctx context.Context, metadata *adapter.InboundContext) (AdblockHook, AdblockDecision, bool) {
+	hook := AdblockHookFromContext(ctx)
+	if hook == nil || metadata == nil || metadata.Domain == "" {
+		return nil, AdblockDecision{}, false
+	}
+	if contextual, ok := hook.(MetadataAdblockHook); ok {
+		decision, evaluated := contextual.CheckDomainWithMetadata(metadata.Domain, metadata)
+		return hook, decision, evaluated
+	}
+	var packages []string
+	if metadata.ProcessInfo != nil {
+		packages = metadata.ProcessInfo.PackageNames
+	}
+	if hook = adblockHookForPackages(ctx, packages); hook == nil {
+		return nil, AdblockDecision{}, false
+	}
+	return hook, hook.CheckDomain(metadata.Domain), true
 }
 
 type adblockHookPtr struct {
