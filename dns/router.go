@@ -1070,6 +1070,9 @@ func (r *Router) lookupWithRulesType(ctx context.Context, rules []adapter.DNSRul
 		(exchangeResult.transport == nil || !slices.Contains(options.AllowedTransportTags, exchangeResult.transport.Tag())) {
 		return nil, E.New("DNS result has no permitted fallback transport")
 	}
+	if err := inspectLookupCNAME(ctx, exchangeResult.transport, request, exchangeResult.response); err != nil {
+		return nil, err
+	}
 	if exchangeResult.response.Rcode != mDNS.RcodeSuccess {
 		return nil, RcodeError(exchangeResult.response.Rcode)
 	}
@@ -1248,15 +1251,15 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 		return earlyResponse, err
 	}
 	ctx = exchangeCtx.ctx
+	var cname *cnameInspection
 	if options.Transport == nil {
-		if hook, decision, evaluated := EvaluateAdblock(r.ctx, exchangeCtx.metadata); evaluated {
-			hook.RecordQuery(exchangeCtx.metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
-			if decision.Blocked {
-				return NewAdblockBlockedResponse(message, ""), nil
-			}
-			ctx = contextWithAdblockLogged(ctx)
+		var decision AdblockDecision
+		decision, cname = beginAdblockQuery(r.ctx, exchangeCtx.metadata)
+		if decision.Blocked {
+			return NewAdblockBlockedResponse(message, ""), nil
 		}
 	}
+	defer cname.record()
 	var (
 		response  *mDNS.Msg
 		transport adapter.DNSTransport
@@ -1276,6 +1279,9 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 	if err != nil {
 		return nil, err
 	}
+	if cname.inspect(transport, message, response) {
+		return NewAdblockBlockedResponse(message, ""), nil
+	}
 	if !options.DisableReverseMapping {
 		r.recordReverseMapping(generation, message, response, transport)
 	}
@@ -1290,37 +1296,42 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
 		return
 	}
 	ctx = exchangeCtx.ctx
+	var cname *cnameInspection
 	if options.Transport == nil {
-		if hook, decision, evaluated := EvaluateAdblock(r.ctx, exchangeCtx.metadata); evaluated {
-			hook.RecordQuery(exchangeCtx.metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
-			if decision.Blocked {
-				callback(NewAdblockBlockedResponse(message, ""), nil)
-				return
-			}
-			ctx = contextWithAdblockLogged(ctx)
+		var decision AdblockDecision
+		decision, cname = beginAdblockQuery(r.ctx, exchangeCtx.metadata)
+		if decision.Blocked {
+			callback(NewAdblockBlockedResponse(message, ""), nil)
+			return
 		}
 	}
 	if options.Transport != nil {
 		transport := options.Transport
 		r.client.ExchangeAsync(ctx, transport, message, r.finalizeExchangeOptions(options), nil, func(response *mDNS.Msg, exchangeErr error) {
-			r.finishExchangeAsync(generation, message, options, transport, response, exchangeErr, callback)
+			r.finishExchangeAsync(cname, generation, message, options, transport, response, exchangeErr, callback)
 		})
 	} else if !exchangeCtx.legacyDNSMode {
 		r.exchangeWithRulesAsync(ctx, exchangeCtx.rules, message, options, true, func(result exchangeWithRulesResult) {
 			if result.err != nil && result.rejectAction == nil {
 				r.logger.ErrorContext(ctx, E.Cause(result.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
 			}
-			r.finishExchangeAsync(generation, message, options, result.transport, result.response, result.err, callback)
+			r.finishExchangeAsync(cname, generation, message, options, result.transport, result.response, result.err, callback)
 		})
 	} else {
 		go func() {
 			response, transport, exchangeErr := r.exchangeLegacy(ctx, exchangeCtx, message, options)
-			r.finishExchangeAsync(generation, message, options, transport, response, exchangeErr, callback)
+			r.finishExchangeAsync(cname, generation, message, options, transport, response, exchangeErr, callback)
 		}()
 	}
 }
 
-func (r *Router) finishExchangeAsync(generation uint64, message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
+func (r *Router) finishExchangeAsync(cname *cnameInspection, generation uint64, message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
+	blocked := err == nil && cname.inspect(transport, message, response)
+	cname.record()
+	if blocked {
+		callback(NewAdblockBlockedResponse(message, ""), nil)
+		return
+	}
 	if err != nil {
 		callback(nil, err)
 		return
@@ -1372,14 +1383,18 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 	metadata.DNSResponse = nil
 	metadata.NamedDNSResponses = nil
 	metadata.DestinationAddressMatchFromResponse = false
+	var cname *cnameInspection
 	if options.Transport == nil {
-		if hook, decision, evaluated := EvaluateAdblock(r.ctx, metadata); evaluated {
-			hook.RecordQuery(metadata.Domain, decision.Blocked, decision.Reason, time.Now().UnixMilli())
-			if decision.Blocked {
-				return nil, &R.RejectedError{Cause: E.New("blocked by adblock: ", decision.Reason)}
-			}
+		var decision AdblockDecision
+		decision, cname = beginAdblockQuery(r.ctx, metadata)
+		if decision.Blocked {
+			return nil, &R.RejectedError{Cause: E.New("blocked by adblock: ", decision.Reason)}
+		}
+		if cname != nil {
+			ctx = context.WithValue(ctx, cnameInspectionKey{}, cname)
 		}
 	}
+	defer cname.record()
 	if options.Transport != nil {
 		transport := options.Transport
 		if options.Strategy == C.DomainStrategyAsIS {
@@ -1407,6 +1422,19 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 					if len(options.AllowedTransportTags) > 0 {
 						return nil, E.New("predefined DNS result excluded by fallback policy")
 					}
+					if cname != nil && action.Rcode == mDNS.RcodeSuccess {
+						predefined := &mDNS.Msg{Answer: action.Answer}
+						for _, qType := range []uint16{mDNS.TypeA, mDNS.TypeAAAA} {
+							if options.Strategy == C.DomainStrategyIPv4Only && qType != mDNS.TypeA ||
+								options.Strategy == C.DomainStrategyIPv6Only && qType != mDNS.TypeAAAA {
+								continue
+							}
+							request := new(mDNS.Msg).SetQuestion(mDNS.Fqdn(domain), qType)
+							if err := inspectLookupCNAME(ctx, nil, request, predefined); err != nil {
+								return nil, err
+							}
+						}
+					}
 					responseAddrs = nil
 					if action.Rcode != mDNS.RcodeSuccess {
 						err = RcodeError(action.Rcode)
@@ -1429,13 +1457,18 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 				dnsOptions.Strategy = r.defaultDomainStrategy
 			}
 			responseAddrs, err = r.client.Lookup(dnsCtx, transport, domain, dnsOptions, responseCheck)
-			if responseCheck == nil || err == nil {
+			if responseCheck == nil || err == nil || (cname != nil && cname.blocked.Load() != nil) {
 				break
 			}
 			printResult()
 		}
 	}
 response:
+	if cname != nil {
+		if decision := cname.blocked.Load(); decision != nil {
+			return nil, &R.RejectedError{Cause: E.New("blocked by adblock: ", decision.Reason)}
+		}
+	}
 	printResult()
 	if len(responseAddrs) > 0 {
 		r.logger.InfoContext(ctx, "lookup succeed for ", domain, ": ", strings.Join(F.MapToString(responseAddrs), " "))

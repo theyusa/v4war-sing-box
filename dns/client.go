@@ -645,6 +645,9 @@ func (c *Client) lookupToExchange(ctx context.Context, transport adapter.DNSTran
 	if err != nil {
 		return nil, err
 	}
+	if err := inspectLookupCNAME(ctx, transport, &message, response); err != nil {
+		return nil, err
+	}
 	if response.Rcode != dns.RcodeSuccess {
 		return nil, RcodeError(response.Rcode)
 	}
@@ -681,6 +684,9 @@ func (c *Client) questionCache(ctx context.Context, transport adapter.DNSTranspo
 		// Exchange path (stale→optimistic, fresh→cached). Without this, internal domain
 		// resolution served from a fresh cache emits no DnsQueryEvent (SPEC 022 #3).
 		logCachedResponse(c.logger, ctx, transport, response, ttl)
+	}
+	if err := inspectLookupCNAME(ctx, transport, message, response); err != nil {
+		return nil, err
 	}
 	if response.Rcode != dns.RcodeSuccess {
 		return nil, RcodeError(response.Rcode)
