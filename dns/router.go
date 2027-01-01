@@ -1390,9 +1390,11 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 		if decision.Blocked {
 			return nil, &R.RejectedError{Cause: E.New("blocked by adblock: ", decision.Reason)}
 		}
-		if cname != nil {
-			ctx = context.WithValue(ctx, cnameInspectionKey{}, cname)
-		}
+	}
+	// lx: a nested resolver lookup must not inspect its own aliases on
+	// behalf of the outer query, including when this lookup is exempt.
+	if cname != nil || ctx.Value(cnameInspectionKey{}) != nil {
+		ctx = context.WithValue(ctx, cnameInspectionKey{}, cname)
 	}
 	defer cname.record()
 	if options.Transport != nil {

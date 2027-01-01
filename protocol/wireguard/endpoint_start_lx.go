@@ -29,6 +29,8 @@ type lifecycleLx struct {
 	// interface of that and of every reopening. Guarded by stateAccess.
 	openedAt time.Time
 	openedOn *control.Interface
+	// Demand retries are throttled when a socket cannot be opened.
+	bindRetryAfter time.Time
 	// lossCheckPending keeps a series of events at one goroutine.
 	lossCheckPending atomic.Bool
 	// SPEC 020 idle-suspend state. lastActivity is the unix-nano timestamp of the

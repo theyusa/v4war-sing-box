@@ -55,6 +55,15 @@ func (r *PreferredByDNSItem) Match(metadata *adapter.InboundContext) bool {
 	}
 	canonical := mDNS.CanonicalName(domainHost)
 	for _, transport := range r.transports {
+		// lx: AdBlock preferences depend on the requesting app and inbound.
+		if scoped, ok := transport.(interface {
+			PreferredDomainWithMetadata(string, *adapter.InboundContext) bool
+		}); ok {
+			if scoped.PreferredDomainWithMetadata(canonical, metadata) {
+				return true
+			}
+			continue
+		}
 		if transport.PreferredDomain(canonical) {
 			return true
 		}

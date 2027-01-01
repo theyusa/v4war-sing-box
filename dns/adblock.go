@@ -29,6 +29,22 @@ type MetadataAdblockHook interface {
 	CheckDomainWithMetadata(domain string, metadata *adapter.InboundContext) (decision AdblockDecision, evaluated bool)
 }
 
+// EvaluateTransportAdblock uses the instance policy unless the query
+// explicitly overrides or disables it. Preserve the caller's routing metadata.
+func EvaluateTransportAdblock(instance, query context.Context, domain string, metadata *adapter.InboundContext) (AdblockHook, AdblockDecision, bool) {
+	if query != nil && (query.Value(adblockHookKey{}) != nil || query.Value(adblockDisabledKey{}) != nil) {
+		instance = query
+	}
+	if metadata == nil {
+		metadata = &adapter.InboundContext{Domain: domain}
+	} else if metadata.Domain != domain {
+		copy := *metadata
+		copy.Domain = domain
+		metadata = &copy
+	}
+	return EvaluateAdblock(instance, metadata)
+}
+
 // EvaluateAdblock checks the query before the shared DNS cache is consulted.
 // Policy-generated negative answers must never be inserted into the DNS cache.
 func EvaluateAdblock(ctx context.Context, metadata *adapter.InboundContext) (AdblockHook, AdblockDecision, bool) {

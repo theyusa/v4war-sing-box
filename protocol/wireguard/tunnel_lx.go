@@ -403,11 +403,25 @@ func (w *Endpoint) openLinkLx() error {
 	if losses != w.lossesSeen.Load() {
 		w.link.Suspend()
 		w.link.DropSessions()
-		w.openedAt, w.openedOn = time.Now(), w.defaultInterfaceLx() // the interface first: the socket is bound to this one or a later one
 	}
+	openedAt, openedOn := time.Now(), w.defaultInterfaceLx()
 	err := w.link.Start()
+	if err != nil {
+		// Keep recovery pending after a failed bind. The next interface
+		// event or dial must retry instead of assuming the link is live.
+		w.openedAt = time.Time{}
+		w.bindRetryAfter = time.Now().Add(250 * time.Millisecond)
+		if losses == w.lossesSeen.Load() {
+			w.networkLosses.Add(1)
+		}
+		return err
+	}
+	w.bindRetryAfter = time.Time{}
+	if losses != w.lossesSeen.Load() {
+		w.openedAt, w.openedOn = openedAt, openedOn
+	}
 	w.lossesSeen.Store(losses) // last: awaitLinkLx reads it with no lock
-	return err
+	return nil
 }
 
 // updateFollowsOpenLx: this interface update is the one that ended the pause.
@@ -425,11 +439,22 @@ func (w *Endpoint) updateFollowsOpenLx() bool {
 // stateAccess.
 func (w *Endpoint) rebindLx() error {
 	previous := w.openedOn
-	w.openedOn = w.defaultInterfaceLx()
-	if w.openedOn != nil && w.openedOn == previous {
-		return w.link.RebindSameNetwork()
+	next := w.defaultInterfaceLx()
+	var err error
+	if next != nil && next == previous {
+		err = w.link.RebindSameNetwork()
+	} else {
+		err = w.link.Rebind()
 	}
-	return w.link.Rebind()
+	if err != nil {
+		w.openedAt = time.Time{}
+		w.bindRetryAfter = time.Now().Add(250 * time.Millisecond)
+		w.networkLosses.Add(1)
+		return err
+	}
+	w.openedOn = next
+	w.bindRetryAfter = time.Time{}
+	return nil
 }
 
 func (w *Endpoint) defaultInterfaceLx() *control.Interface {
@@ -452,7 +477,7 @@ func (w *Endpoint) awaitLinkLx() {
 	}
 	w.stateAccess.Lock()
 	defer w.stateAccess.Unlock()
-	if w.linkOverdueLx() {
+	if w.linkOverdueLx() && !time.Now().Before(w.bindRetryAfter) {
 		w.startLink()
 	}
 }

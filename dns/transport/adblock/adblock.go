@@ -45,19 +45,13 @@ func (t *Transport) Start(stage adapter.StartStage, scope *adapter.Scope) error 
 func (t *Transport) Reset() {
 }
 
-func (t *Transport) hook(ctx context.Context) dns.AdblockHook {
-	if h := dns.AdblockHookFromContext(ctx); h != nil {
-		return h
-	}
-	return dns.AdblockHookFromContext(t.ctx)
+func (t *Transport) PreferredDomain(domain string) bool {
+	return t.PreferredDomainWithMetadata(domain, nil)
 }
 
-func (t *Transport) PreferredDomain(domain string) bool {
-	hook := t.hook(t.ctx)
-	if hook == nil {
-		return false
-	}
-	return hook.CheckDomain(strings.TrimSuffix(domain, ".")).Blocked
+func (t *Transport) PreferredDomainWithMetadata(domain string, metadata *adapter.InboundContext) bool {
+	_, decision, evaluated := dns.EvaluateTransportAdblock(t.ctx, nil, strings.TrimSuffix(domain, "."), metadata)
+	return evaluated && decision.Blocked
 }
 
 func (t *Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
@@ -66,13 +60,10 @@ func (t *Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg,
 	}
 	question := message.Question[0]
 	domain := dns.FqdnToDomain(question.Name)
-	hook := t.hook(ctx)
-	if hook != nil {
-		decision := hook.CheckDomain(domain)
-		if decision.Blocked {
-			hook.RecordQuery(domain, true, decision.Reason, time.Now().UnixMilli())
-			return dns.NewAdblockBlockedResponse(message, t.responseType), nil
-		}
+	hook, decision, evaluated := dns.EvaluateTransportAdblock(t.ctx, ctx, domain, adapter.ContextFrom(ctx))
+	if evaluated && decision.Blocked {
+		hook.RecordQuery(domain, true, decision.Reason, time.Now().UnixMilli())
+		return dns.NewAdblockBlockedResponse(message, t.responseType), nil
 	}
 	return &mDNS.Msg{
 		MsgHdr: mDNS.MsgHdr{

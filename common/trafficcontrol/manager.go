@@ -40,6 +40,7 @@ type Manager struct {
 	connections             compatible.Map[uuid.UUID, Tracker]
 	closedConnectionsAccess sync.Mutex
 	closedConnections       list.List[TrackerMetadata]
+	historyLx               connectionHistoryLx
 	closedUploadTotal       int64
 	closedDownloadTotal     int64
 	ruleTrafficLx           ruleTrafficLx // lx: SPEC 167 — per-rule bytes of closed connections
@@ -91,8 +92,8 @@ func (m *Manager) join(tracker Tracker) {
 
 func (m *Manager) leave(tracker Tracker) {
 	metadata := tracker.Metadata()
-	closedAt := time.Now()
 	m.closedConnectionsAccess.Lock()
+	closedAt := time.Now()
 	_, loaded := m.connections.LoadAndDelete(metadata.ID)
 	if !loaded {
 		m.closedConnectionsAccess.Unlock()
@@ -101,12 +102,9 @@ func (m *Manager) leave(tracker Tracker) {
 	metadata.ClosedAt = closedAt
 	m.ruleTrafficLx.add(metadata) // lx: SPEC 167
 	metadataCopy := *metadata
-	if m.closedConnections.Len() >= closedConnectionsLimit {
-		evicted := m.closedConnections.PopFront()
-		m.closedUploadTotal += evicted.Upload.Load()
-		m.closedDownloadTotal += evicted.Download.Load()
-	}
+	m.historyLx.account(&metadataCopy)
 	m.closedConnections.PushBack(metadataCopy)
+	m.pruneHistoryLx(closedAt, false)
 	m.closedConnectionsAccess.Unlock()
 	m.eventSubscriber.Emit(ConnectionEvent{
 		Type:     ConnectionEventClosed,
@@ -149,6 +147,7 @@ func (m *Manager) Connections() []*TrackerMetadata {
 
 func (m *Manager) ClosedConnections() []*TrackerMetadata {
 	m.closedConnectionsAccess.Lock()
+	m.pruneHistoryLx(time.Now(), false)
 	values := m.closedConnections.Array()
 	m.closedConnectionsAccess.Unlock()
 	if len(values) == 0 {
@@ -179,9 +178,11 @@ func (m *Manager) CloseAllConnections() {
 func (m *Manager) Clear() {
 	m.closedConnectionsAccess.Lock()
 	defer m.closedConnectionsAccess.Unlock()
-	for element := m.closedConnections.Front(); element != nil; element = element.Next() {
-		m.closedUploadTotal += element.Value.Upload.Load()
-		m.closedDownloadTotal += element.Value.Download.Load()
-	}
-	m.closedConnections.Init()
+	m.pruneHistoryLx(time.Now(), true)
+}
+
+func (m *Manager) evictHistoryLx() {
+	row := m.closedConnections.PopFront()
+	m.closedUploadTotal += row.Upload.Load()
+	m.closedDownloadTotal += row.Download.Load()
 }

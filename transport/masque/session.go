@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	transportHTTP "github.com/sagernet/sing-box/transport/http"
+	"github.com/sagernet/sing-tun/gtcpip/header" // lx: per-family path MTU
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -40,6 +41,7 @@ type session struct {
 	handler              sessionHandler
 	packetHeadroom       func() int
 	stopClose            func() bool
+	closeStream          func()
 	writeAccess          sync.Mutex
 }
 
@@ -55,21 +57,23 @@ func newSession(ctx context.Context, stream io.ReadWriteCloser, handler sessionH
 		handler:        handler,
 		packetHeadroom: packetHeadroom,
 	}
-	current.stopClose = context.AfterFunc(sessionCtx, func() {
+	// Cancellation must unblock Read, while run must await the same Close.
+	current.closeStream = sync.OnceFunc(func() {
 		stream.Close()
 	})
+	current.stopClose = context.AfterFunc(sessionCtx, current.closeStream)
 	return current
 }
 
 func (s *session) run() error {
-	defer s.stopClose()
 	var loops sync.WaitGroup
 	if s.datagrams != nil {
 		loops.Go(s.loopDatagramLx) // lx: SPEC 110
 	}
 	err := s.loopCapsule()
+	s.stopClose()
 	s.cancel(err)
-	s.stream.Close()
+	s.closeStream()
 	loops.Wait()
 	return context.Cause(s.ctx)
 }
@@ -209,12 +213,18 @@ func (s *session) writePackets(buffers []*buf.Buffer) error {
 				continue
 			case errors.As(err, &tooLarge):
 				mtu := tooLarge.MaxPayloadSize - 1
-				if mtu >= minimumLinkMTU {
-					datagram.Advance(1)
+				// lx: an IPv4 packet can use a narrower path than IPv6.
+				// Send PMTU feedback instead of tearing down the tunnel.
+				minimumMTU := minimumLinkMTU
+				datagram.Advance(1)
+				if mtu >= 0 && datagram.Len() >= header.IPv4MinimumSize && header.IPVersion(datagram.Bytes()) == header.IPv4Version {
+					minimumMTU = header.IPv4MinimumProcessableDatagramSize
+				}
+				if mtu >= minimumMTU {
 					s.handler.handlePacketTooBig(datagram, mtu)
 					continue
 				}
-				err = E.New("QUIC connection is unable to carry ", minimumLinkMTU, " bytes packets")
+				err = E.New("QUIC connection is unable to carry ", minimumMTU, " bytes packets")
 			case errors.Is(err, transportHTTP.ErrDatagramUnsupported):
 				if s.omitCapsuleContextID {
 					datagram.Advance(1)

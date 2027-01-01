@@ -520,6 +520,10 @@ func (w *Endpoint) updateBind(ctx context.Context) {
 		w.networkLosses.Add(1)
 		return
 	}
+	if w.linkOverdueLx() { // lx: retry an unsuccessful network return or UDP rebind
+		w.startLink()
+		return
+	}
 	if w.updateFollowsOpenLx() { // lx: SPEC 020 — the socket is as new as this event
 		return
 	}
