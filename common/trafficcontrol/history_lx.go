@@ -63,3 +63,12 @@ func (h *connectionHistoryLx) account(row *TrackerMetadata) {
 		h.onClose(row)
 	}
 }
+
+func (h *connectionHistoryLx) close() {
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
+	h.deadline = time.Time{}
+	h.onClose = nil
+}

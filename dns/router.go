@@ -1259,6 +1259,9 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 			return NewAdblockBlockedResponse(message, ""), nil
 		}
 	}
+	if cname != nil || ctx.Value(cnameInspectionKey{}) != nil {
+		ctx = context.WithValue(ctx, cnameInspectionKey{}, cname)
+	}
 	defer cname.record()
 	var (
 		response  *mDNS.Msg
@@ -1304,6 +1307,9 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
 			callback(NewAdblockBlockedResponse(message, ""), nil)
 			return
 		}
+	}
+	if cname != nil || ctx.Value(cnameInspectionKey{}) != nil {
+		ctx = context.WithValue(ctx, cnameInspectionKey{}, cname)
 	}
 	if options.Transport != nil {
 		transport := options.Transport

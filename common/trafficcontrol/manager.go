@@ -66,6 +66,10 @@ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		cleaner := cleanup.Add(m.Clear)
 		scope.Add(func() error {
 			cleaner.Close()
+			m.Clear()
+			m.closedConnectionsAccess.Lock()
+			m.historyLx.close()
+			m.closedConnectionsAccess.Unlock()
 			return nil
 		})
 	}

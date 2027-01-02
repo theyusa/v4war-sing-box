@@ -13,3 +13,5 @@ func (m *Manager) pruneHistoryLx(_ time.Time, clear bool) {
 }
 
 func (h *connectionHistoryLx) account(row *TrackerMetadata) {}
+
+func (h *connectionHistoryLx) close() {}
