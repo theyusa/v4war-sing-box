@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 	os.Exit(exitCode)
 }
 
-func newSpoofer(t *testing.T, conn net.Conn, method Method) rawSpoofer {
+func newTestSpoofer(t *testing.T, conn net.Conn, method Method) rawSpoofer {
 	t.Helper()
 	s, err := newRawSpoofer(conn, method)
 	require.NoError(t, err)
@@ -58,7 +58,7 @@ func TestIntegrationSpooferOpenClose(t *testing.T) {
 		}
 	})
 
-	spoofer := newSpoofer(t, client, MethodWrongSequence)
+	spoofer := newTestSpoofer(t, client, MethodWrongSequence)
 	require.NoError(t, spoofer.Close())
 }
 
@@ -131,7 +131,7 @@ func TestIntegrationSpooferInjectThenWrite(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { client.Close() })
 
-	spoofer := newSpoofer(t, client, MethodWrongSequence)
+	spoofer := newTestSpoofer(t, client, MethodWrongSequence)
 	t.Cleanup(func() { spoofer.Close() })
 
 	fake, err := buildFakeClientHello("letsencrypt.org")

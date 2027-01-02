@@ -9,6 +9,7 @@ import (
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/mux"
 	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/hiddify/readahead" //H
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/transport/sip003"
@@ -182,7 +183,10 @@ func (h *shadowsocksDialer) DialContext(ctx context.Context, network string, des
 		if err != nil {
 			return nil, err
 		}
-		return h.method.DialEarlyConn(outConn, destination), nil
+		if h.plugin == nil { //H: read ahead 64 KB at a time on plain TCP
+			outConn = readahead.New(outConn) //H
+		} //H
+		return hBatch(h.method, h.method.DialEarlyConn(outConn, destination), outConn), nil //H
 	case N.NetworkUDP:
 		outConn, err := h.dialer.DialContext(ctx, N.NetworkUDP, h.serverAddr)
 		if err != nil {

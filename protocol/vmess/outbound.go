@@ -216,6 +216,7 @@ func (h *vmessDialer) DialContext(ctx context.Context, network string, destinati
 		conn, err = h.tlsDialer.DialTLSContext(ctx, h.serverAddr)
 	} else {
 		conn, err = h.dialer.DialContext(ctx, N.NetworkTCP, h.serverAddr)
+		conn = hReadAhead(conn, err) //H: read ahead 64 KB at a time on plain TCP
 	}
 	if err != nil {
 		common.Close(conn)
@@ -223,7 +224,7 @@ func (h *vmessDialer) DialContext(ctx context.Context, network string, destinati
 	}
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
-		return h.client.DialEarlyConn(conn, destination), nil
+		return hBatch(h.client.DialEarlyConn(conn, destination), conn), nil //H
 	case N.NetworkUDP:
 		return h.client.DialEarlyPacketConn(conn, destination), nil
 	default:
@@ -243,6 +244,7 @@ func (h *vmessDialer) ListenPacket(ctx context.Context, destination M.Socksaddr)
 		conn, err = h.tlsDialer.DialTLSContext(ctx, h.serverAddr)
 	} else {
 		conn, err = h.dialer.DialContext(ctx, N.NetworkTCP, h.serverAddr)
+		conn = hReadAhead(conn, err) //H
 	}
 	if err != nil {
 		return nil, err
